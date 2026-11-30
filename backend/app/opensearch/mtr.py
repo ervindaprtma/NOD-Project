@@ -124,6 +124,9 @@ def live_body(pairs: list[tuple[str, str]], gte_ms: int, lte_ms: int) -> dict:
                             "size": min(len(pairs), _SERIES_SIZE) or 1},
             "aggs": {
                 **_quality_aggs(),
+                # Window peaks for MTR alert rules with aggregation = max (plan §4.1).
+                "max_avg_ms": {"max": {"field": "run.rtt.avg"}},
+                "max_loss_pct": {"max": {"field": "run.loss_pct"}},
                 "latest": {"top_hits": {
                     "size": FAILOVER_K,
                     "sort": [{"@timestamp": {"order": "desc"}}],
@@ -367,6 +370,7 @@ def parse_discovered(b: dict, cluster: str) -> Optional[dict]:
 def parse_live_bucket(b: dict) -> dict:
     runs = [parse_run(s) for s in _hit_sources(b.get("latest"))]
     return {**parse_quality(b), "latest": runs[0] if runs else None,
+            "max_avg_ms": _val(b.get("max_avg_ms")), "max_loss_pct": _val(b.get("max_loss_pct")),
             "failover_isp": failover_isp(runs)}
 
 

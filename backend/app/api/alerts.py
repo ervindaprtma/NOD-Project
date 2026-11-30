@@ -737,6 +737,18 @@ async def test_alert_rule(
             else:
                 v = _extract_ping(rule.metric_field, rule.aggregation, group.get(rule.target_key or ""))
                 metric_value = v if v is not None else 0.0
+        elif rule.data_source == "mtr":
+            # Same group read + extractor the engine uses. "*" → the worst monitored path
+            # (every mtr metric is higher-is-worse); nothing to judge → 0 (engine would hold).
+            from app.services.alert_engine import _extract_mtr, _mtr_group
+            group = await _mtr_group(rule.site_name, gte_ms, lte_ms) or {}
+            if (rule.target_key or "*") == "*":
+                vals = [_extract_mtr(rule.metric_field, rule.aggregation, m)
+                        for m in group.values() if not m.get("expected_down")]
+                metric_value = max((v for v in vals if v is not None), default=0.0)
+            else:
+                v = _extract_mtr(rule.metric_field, rule.aggregation, group.get(rule.target_key or ""))
+                metric_value = v if v is not None else 0.0
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -937,6 +949,32 @@ async def get_ping_targets(
     return APIResponse.ok(data=[
         {"key": r.url,
          "label": f"{r.display_name} ({r.url})" if r.display_name else r.url,
+         "expected_down": r.expected_down}
+        for r in rows
+    ])
+
+
+@router.get("/mtr-series")
+async def get_mtr_series(
+    site_name: str,
+    current_user: User = Depends(require_role("viewer")),
+) -> APIResponse[list[dict]]:
+    """Curated MTR paths probed from a site, for the rule builder (→ target_key = series id).
+
+    Enabled paths only; expected-down ones are listed last and flagged. The "*" (any monitored
+    path) option is added by the builder.
+    """
+    from app.db.models import MtrSeries
+    from app.db.session import AsyncSessionLocal
+
+    async with AsyncSessionLocal() as db:
+        rows = (await db.execute(
+            select(MtrSeries).where(MtrSeries.source_site == site_name, MtrSeries.enabled == True)  # noqa: E712
+            .order_by(MtrSeries.expected_down, MtrSeries.display_name, MtrSeries.label)
+        )).scalars().all()
+    return APIResponse.ok(data=[
+        {"key": r.id,
+         "label": f"{r.display_name or r.label} ({r.source_name} → {r.target_name or r.label})",
          "expected_down": r.expected_down}
         for r in rows
     ])
