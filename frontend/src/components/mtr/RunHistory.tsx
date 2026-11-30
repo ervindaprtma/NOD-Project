@@ -5,7 +5,7 @@ import { apiFetch, getErrorMessage } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { formatDateTime } from "@/lib/constants";
 import type { Envelope } from "@/components/network-devices/types";
-import type { MtrAnalysis, MtrRun, MtrRunsPage } from "./types";
+import type { MtrAnalysis, MtrEvent, MtrRun, MtrRunsPage } from "./types";
 import { fmtMs, fmtPct } from "./types";
 import { HopTable } from "./HopTable";
 
@@ -13,12 +13,19 @@ type Filter = "all" | "unreached" | "loss" | "isp";
 
 // Run history (plan §2.1): one row per run, newest first, 50 per page via search_after.
 // Row expand → that run's hop table ("what did the path look like at 03:20").
-export function RunHistory({ seriesId, gteMs, lteMs, variantColor }: {
+export function RunHistory({ seriesId, gteMs, lteMs, variantColor, events }: {
   seriesId: string;
   gteMs: number;
   lteMs: number;
   variantColor: (hash: string | null) => string;
+  events: MtrEvent[];
 }) {
+  // "Changed" column: the run where a confirmed change was first seen / confirmed.
+  const eventOf = new Map<string, string>();
+  for (const e of events.filter((x) => x.kind === "change")) {
+    if (e.first_run_id) eventOf.set(e.first_run_id, "new path first seen");
+    if (e.confirm_run_id) eventOf.set(e.confirm_run_id, `change confirmed (5/5)${e.asn_changed ? " · AS path" : ""}`);
+  }
   const [runs, setRuns] = useState<MtrRun[]>([]);
   const [next, setNext] = useState<[number, string] | null>(null);
   const [loading, setLoading] = useState(false);
@@ -97,6 +104,7 @@ export function RunHistory({ seriesId, gteMs, lteMs, variantColor }: {
               <th className="text-left px-3 py-2 font-medium">Uplink</th>
               <th className="text-left px-3 py-2 font-medium">Path</th>
               <th className="text-left px-3 py-2 font-medium">AS path</th>
+              <th className="text-left px-3 py-2 font-medium">Event</th>
             </tr>
           </thead>
           <tbody>
@@ -130,10 +138,11 @@ export function RunHistory({ seriesId, gteMs, lteMs, variantColor }: {
                       <span className="font-mono text-muted-foreground">{r.path_hash ?? "—"}</span>
                     </td>
                     <td className="px-3 py-1.5 font-mono text-muted-foreground truncate max-w-[240px]">{r.as_path ?? "—"}</td>
+                    <td className="px-3 py-1.5 whitespace-nowrap text-blue-600 dark:text-blue-400 font-medium">{eventOf.get(r.run_id) ?? ""}</td>
                   </tr>
                   {open === r.run_id ? (
                     <tr className="border-t border-border">
-                      <td colSpan={11} className="px-3 py-2 bg-muted/10">
+                      <td colSpan={12} className="px-3 py-2 bg-muted/10">
                         {h === "loading" || h === undefined ? (
                           <p className="text-xs text-muted-foreground py-3 text-center">Loading hops…</p>
                         ) : h === "error" ? (
@@ -148,7 +157,7 @@ export function RunHistory({ seriesId, gteMs, lteMs, variantColor }: {
               );
             })}
             {!loading && shown.length === 0 ? (
-              <tr><td colSpan={11} className="px-3 py-6 text-center text-muted-foreground">
+              <tr><td colSpan={12} className="px-3 py-6 text-center text-muted-foreground">
                 {runs.length ? "No runs match the filter." : "No runs in this range."}
               </td></tr>
             ) : null}

@@ -87,6 +87,10 @@ async def lifespan(app: FastAPI):
         id="system_log_prune", replace_existing=True, misfire_grace_time=3600,
     )
 
+    # MTR path-change tracker (every minute) + 180-day event retention, on the same scheduler
+    from app.services.mtr_path_tracker import start_mtr_tracker
+    start_mtr_tracker()
+
     # Start token cleanup (hourly, deletes expired/revoked tokens older than 24h)
     from app.services.token_cleanup import start_token_cleanup_scheduler
     start_token_cleanup_scheduler()

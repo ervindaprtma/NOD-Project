@@ -266,7 +266,7 @@ function Kpi({ label, value }: { label: string; value: string }) {
 // Chart card — SD-WAN SlaTimeseriesChart markup, body wrapped in ChartFrame (⤢ full screen).
 // Also used by the MTR Monitor detail so both pages draw identical charts.
 export function PingChart({
-  title, loading, data, categories, colors, unit, bucketMs, onRangeSelect,
+  title, loading, data, categories, colors, unit, bucketMs, onRangeSelect, markers,
 }: {
   title: string;
   loading: boolean;
@@ -276,6 +276,7 @@ export function PingChart({
   unit: "ms" | "%";
   bucketMs: number;
   onRangeSelect: (g: number, l: number) => void;
+  markers?: { x: string; label?: string }[];  // vertical event lines (MTR path changes)
 }) {
   const hasData = data.some((d) => categories.some((c) => d[c] != null));
   // Shared formatters (same as SD-WAN SLA) — short labels so the Y axis never wraps.
@@ -307,6 +308,7 @@ export function PingChart({
             yAxisWidth={60}
             onRangeSelect={onRangeSelect}
             bucketMs={bucketMs}
+            markers={markers}
           />
         </ChartFrame>
       ) : (

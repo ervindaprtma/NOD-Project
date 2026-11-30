@@ -221,6 +221,28 @@ def runs_body(source_name: str, label: str, gte_ms: int, lte_ms: int,
     return body
 
 
+TRACKER_PAGE = 1000      # runs per search_after page for the path-change tracker
+TRACKER_MAX_PAGES = 10   # ≤ 10 000 runs per cluster per tick (a 24 h backfill of ~7 paths)
+_TRACKER_FIELDS = ["@timestamp", "run_id", "source.name", "target.label", "run.reached", "run.path",
+                   "run.as_path_str", "run.isp"]
+
+
+def tracker_runs_body(pairs: list[tuple[str, str]], gte_ms: int, lte_ms: int,
+                      search_after: Optional[list] = None) -> dict:
+    """Runs of the curated paths after the oldest watermark, oldest first (plan §3.5 step 1)."""
+    body: dict[str, Any] = {
+        "size": TRACKER_PAGE,
+        "query": _query("run", gte_ms, lte_ms,
+                        {"terms": {"source.name": sorted({s for s, _ in pairs})}},
+                        {"terms": {"target.label": sorted({lbl for _, lbl in pairs})}}),
+        "sort": [{"@timestamp": {"order": "asc"}}, {"run_id": {"order": "asc"}}],
+        "_source": {"includes": _TRACKER_FIELDS},
+    }
+    if search_after:
+        body["search_after"] = search_after
+    return body
+
+
 # ── Parsing ──────────────────────────────────────────────────────
 
 
@@ -532,6 +554,34 @@ async def mtr_detail(cluster: str, source_name: str, label: str, gte_ms: int, lt
         "latest": latest,
         "analysis": analysis,
     }
+
+
+async def tracker_runs(cluster: str, pairs: list[tuple[str, str]], gte_ms: int, lte_ms: int) -> list[dict]:
+    """Every run of the given paths in the window, oldest first: one paged query per cluster
+    (search_after, Q-04/Q-08), capped at TRACKER_MAX_PAGES. Returns
+    {ts_ms, run_id, source, label, reached, path, as_path, isp} rows."""
+    wanted = set(pairs)
+    out: list[dict] = []
+    cursor: Optional[list] = None
+    for _ in range(TRACKER_MAX_PAGES):
+        resp = await safe_search(CLUSTERS[cluster](), INDEX_PATTERN,
+                                 tracker_runs_body(pairs, gte_ms, lte_ms, cursor), use_cache=False)
+        hits = resp.get("hits", {}).get("hits", [])
+        for h in hits:
+            src = h.get("_source", {})
+            key = ((src.get("source") or {}).get("name"), (src.get("target") or {}).get("label"))
+            if key not in wanted:
+                continue
+            run = src.get("run") or {}
+            out.append({
+                "ts_ms": int(h["sort"][0]), "run_id": src.get("run_id"),
+                "source": key[0], "label": key[1], "reached": bool(run.get("reached")),
+                "path": run.get("path") or [], "as_path": run.get("as_path_str"), "isp": run.get("isp"),
+            })
+        if len(hits) < TRACKER_PAGE:
+            break
+        cursor = hits[-1]["sort"]
+    return out
 
 
 async def mtr_runs(cluster: str, source_name: str, label: str, gte_ms: int, lte_ms: int,

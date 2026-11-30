@@ -1,7 +1,7 @@
 // MTR Monitor API shapes (backend/app/api/mtr.py) + shared presentational helpers.
 import { formatMs, formatPercent } from "@/lib/constants";
 
-export type MtrStatus = "up" | "degraded" | "unreachable" | "expected_down" | "disabled" | "no_data";
+export type MtrStatus = "up" | "path_changed" | "degraded" | "unreachable" | "expected_down" | "disabled" | "no_data";
 export type HopState = "ok" | "silent" | "filtered" | "loss_start" | "loss" | "target" | "break" | "after_break";
 
 export interface MtrQuality {
@@ -79,6 +79,10 @@ export interface MtrSeries {
   enabled: boolean;
   status: MtrStatus;
   failover_isp: string | null;
+  flapping: boolean;
+  changes_24h: number;
+  as_changes_24h: number;
+  last_change_ms: number | null;
   quality: MtrQuality;
   latest: MtrRun | null;
   analysis: MtrAnalysis | null;
@@ -125,6 +129,33 @@ export interface MtrVariant {
   isp: string | null;
 }
 
+export interface MtrEvent {
+  id: string;
+  kind: "change" | "flapping";
+  level: string;
+  detected_at: string;
+  confirmed_at: string | null;
+  ended_at: string | null;
+  first_run_id: string | null;
+  confirm_run_id: string | null;
+  from_path: string[] | null;
+  to_path: string[] | null;
+  diverge_hop: number | null;
+  changed_hops: number[] | null;
+  from_as_path: string | null;
+  to_as_path: string | null;
+  asn_changed: boolean;
+  from_isp: string | null;
+  to_isp: string | null;
+  isp_changed: boolean;
+  switches: number | null;
+}
+
+export interface MtrEventsPage {
+  total: number;
+  events: MtrEvent[];
+}
+
 export interface MtrDetail {
   gte_ms: number;
   lte_ms: number;
@@ -135,6 +166,7 @@ export interface MtrDetail {
   hop_series: { hop: number; points: { ts_ms: number; avg_ms: number | null }[] }[];
   latest: MtrRun | null;
   analysis: MtrAnalysis | null;
+  events: MtrEvent[];
 }
 
 export interface MtrRunsPage {
@@ -144,9 +176,11 @@ export interface MtrRunsPage {
 
 // ── Presentational helpers ──
 
-// Same badge classes as Ping Monitor; "unreachable" is MTR's "down".
+// Same badge classes as Ping Monitor; "unreachable" is MTR's "down", "path changed" = a change
+// confirmed in the last 15 minutes (badge-info).
 export const STATUS_STYLE: Record<MtrStatus, { dot: string; badge: string; label: string }> = {
   up: { dot: "bg-emerald-500", badge: "badge-success", label: "Up" },
+  path_changed: { dot: "bg-blue-500", badge: "badge-info", label: "Path changed" },
   degraded: { dot: "bg-amber-500", badge: "badge-warning", label: "Degraded" },
   unreachable: { dot: "bg-red-500", badge: "badge-danger", label: "Unreachable" },
   expected_down: { dot: "bg-slate-400", badge: "badge-neutral", label: "Expected down" },
@@ -155,15 +189,18 @@ export const STATUS_STYLE: Record<MtrStatus, { dot: string; badge: string; label
 };
 
 export const STATUS_RANK: Record<MtrStatus, number> = {
-  unreachable: 0, degraded: 1, no_data: 2, up: 3, expected_down: 4, disabled: 5,
+  unreachable: 0, degraded: 1, path_changed: 2, no_data: 3, up: 4, expected_down: 5, disabled: 6,
 };
 
 export const fmtMs = (v: number | null | undefined): string => (v == null ? "—" : formatMs(v));
 export const fmtPct = (v: number | null | undefined): string => (v == null ? "—" : formatPercent(v));
 
 export function fmtAge(iso: string | null | undefined): string {
-  if (!iso) return "—";
-  const s = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 1000));
+  return iso ? fmtAgeMs(new Date(iso).getTime()) : "—";
+}
+
+export function fmtAgeMs(ms: number): string {
+  const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
   if (s < 60) return `${s}s`;
   if (s < 3600) return `${Math.round(s / 60)}m`;
   return `${Math.round(s / 3600)}h`;
@@ -173,7 +210,7 @@ export const probeLabel = (s: { protocol: string; port: number | null }): string
   `${s.protocol.toUpperCase()}${s.port ? ` ${s.port}` : ""}`;
 
 // Note under the status badge: break point / failover / filtered, in that order of weight.
-export function statusNote(s: MtrSeries): { text: string; tone: "danger" | "warn" | "muted" } | null {
+export function statusNote(s: MtrSeries): { text: string; tone: "danger" | "warn" | "info" | "muted" } | null {
   const bp = s.analysis?.break_point;
   if (s.status === "unreachable" && bp) {
     return { text: bp.hop ? `breaks after hop ${bp.hop} · ${bp.cls}` : `no hop answers · ${bp.cls}`, tone: "danger" };
@@ -181,6 +218,9 @@ export function statusNote(s: MtrSeries): { text: string; tone: "danger" | "warn
   if (s.status === "degraded") {
     const lossy = (s.quality.loss_pct ?? 0) > 0;
     return { text: lossy ? "loss > threshold" : "latency > threshold", tone: "warn" };
+  }
+  if (s.last_change_ms && s.status === "path_changed") {
+    return { text: `path changed ${fmtAgeMs(s.last_change_ms)} ago`, tone: "info" };
   }
   const filtered = s.analysis?.hops.filter((h) => h.state === "filtered").length ?? 0;
   return filtered ? { text: `${filtered} filtered hop${filtered > 1 ? "s" : ""} (info)`, tone: "muted" } : null;
@@ -255,3 +295,11 @@ export function buildZones(hops: MtrHop[]): Zone[] {
   }
   return zones;
 }
+
+// Status-note colour classes (list, map card, detail header).
+export const NOTE_TONE: Record<"danger" | "warn" | "info" | "muted", string> = {
+  danger: "text-red-600 dark:text-red-400",
+  warn: "text-amber-600 dark:text-amber-400",
+  info: "text-blue-600 dark:text-blue-400",
+  muted: "text-muted-foreground",
+};

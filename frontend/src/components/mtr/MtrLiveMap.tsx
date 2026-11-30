@@ -2,7 +2,7 @@
 
 import { cn } from "@/lib/utils";
 import type { MtrSeries } from "./types";
-import { STATUS_STYLE, fmtAge, fmtMs, fmtPct, probeLabel, statusNote } from "./types";
+import { NOTE_TONE, STATUS_STYLE, fmtAge, fmtMs, fmtPct, probeLabel, statusNote } from "./types";
 import { HopChain } from "./HopChain";
 import { LabelMarker, uplinkOf } from "./MtrSeriesTable";
 
@@ -55,12 +55,7 @@ function PathCard({ s, onSelect }: { s: MtrSeries; onSelect: (id: string) => voi
         </span>
         <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium ${st.badge}`}>{st.label}</span>
         <LabelMarker s={s} />
-        {note ? (
-          <span className={cn("text-[11px]",
-            note.tone === "danger" ? "text-red-600 dark:text-red-400" : note.tone === "warn" ? "text-amber-600 dark:text-amber-400" : "text-muted-foreground")}>
-            {note.text}
-          </span>
-        ) : null}
+        {note ? <span className={cn("text-[11px]", NOTE_TONE[note.tone])}>{note.text}</span> : null}
         <span className="ml-auto text-xs tabular-nums">
           {fmtMs(s.quality.avg_ms)} <span className="text-muted-foreground">· loss</span> {fmtPct(s.quality.loss_pct)}
         </span>
@@ -73,6 +68,7 @@ function PathCard({ s, onSelect }: { s: MtrSeries; onSelect: (id: string) => voi
         </span>
         <span>AS path <span className="font-mono text-foreground">{s.latest?.as_path || "—"}</span></span>
         {s.latest?.path_hash ? <span>path <span className="font-mono">{s.latest.path_hash}</span></span> : null}
+        <span>{s.changes_24h} change{s.changes_24h === 1 ? "" : "s"} in 24 h{s.as_changes_24h ? ` (${s.as_changes_24h} AS path)` : ""}</span>
         <span>seen {fmtAge(s.latest?.ts)} ago</span>
       </div>
       {s.analysis && s.latest ? (

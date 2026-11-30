@@ -11,18 +11,19 @@ DB reads use a short-lived session closed BEFORE the OpenSearch query, so a stal
 from __future__ import annotations
 
 import time
+from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api._safe import build_meta, safe_query
 from app.api.auth import get_current_user, require_role
 from app.core.config import get_settings
-from app.db.models import MtrSeries, User
+from app.db.models import MtrPathEvent, MtrSeries, User
 from app.db.session import AsyncSessionLocal, get_db
 from app.opensearch import mtr as mtr_qb
 from app.opensearch.query import track_degradation
@@ -33,6 +34,7 @@ router = APIRouter(prefix="/api/v1/mtr", tags=["MTR Monitor"])
 Cluster = Literal["dc", "drc"]
 
 _MAX_RANGE_MS = 60 * 86_400_000  # mtr-network-* is kept 60 days by the collector's ISM (plan §9 #9)
+_RECENT_CHANGE_MS = 15 * 60_000  # "path changed" status: a change confirmed in the last 15 min (§1.2)
 
 
 # ── Schemas ──────────────────────────────────────────────────────
@@ -117,8 +119,12 @@ class MtrSeriesRead(BaseModel):
     expect_isp: Optional[str] = None
     expected_down: bool
     enabled: bool
-    status: str                  # up | degraded | unreachable | expected_down | disabled | no_data
+    status: str  # up | path_changed | degraded | unreachable | expected_down | disabled | no_data
     failover_isp: Optional[str] = None   # set when the last K runs left via another ISP
+    flapping: bool = False               # ≥ 3 path switches in the last 30 min (tracker)
+    changes_24h: int = 0                 # confirmed path changes in the last 24 h
+    as_changes_24h: int = 0              # … of which the AS path changed
+    last_change_ms: Optional[int] = None
     quality: MtrQuality
     latest: Optional[MtrRun] = None
     analysis: Optional[MtrAnalysis] = None
@@ -175,6 +181,33 @@ class MtrHopSeries(BaseModel):
     points: list[MtrHopPoint]
 
 
+class MtrEvent(BaseModel):
+    id: str
+    kind: str                       # change | flapping
+    level: str
+    detected_at: str
+    confirmed_at: Optional[str] = None
+    ended_at: Optional[str] = None
+    first_run_id: Optional[str] = None
+    confirm_run_id: Optional[str] = None
+    from_path: Optional[list] = None
+    to_path: Optional[list] = None
+    diverge_hop: Optional[int] = None
+    changed_hops: Optional[list] = None
+    from_as_path: Optional[str] = None
+    to_as_path: Optional[str] = None
+    asn_changed: bool = False
+    from_isp: Optional[str] = None
+    to_isp: Optional[str] = None
+    isp_changed: bool = False
+    switches: Optional[int] = None
+
+
+class MtrEventsPage(BaseModel):
+    total: int
+    events: list[MtrEvent]
+
+
 class MtrDetail(BaseModel):
     gte_ms: int
     lte_ms: int
@@ -185,6 +218,7 @@ class MtrDetail(BaseModel):
     hop_series: list[MtrHopSeries]
     latest: Optional[MtrRun] = None
     analysis: Optional[MtrAnalysis] = None
+    events: list[MtrEvent] = []       # changes / flapping overlapping the range (chart markers)
 
 
 class MtrRunsPage(BaseModel):
@@ -222,18 +256,48 @@ def _clean(v: Optional[str]) -> Optional[str]:
     return (v or "").strip() or None
 
 
-def _to_read(t: MtrSeries, m: Optional[dict]) -> MtrSeriesRead:
+def _event(e: MtrPathEvent) -> MtrEvent:
+    iso = lambda d: d.isoformat() if d else None  # noqa: E731
+    return MtrEvent(
+        id=e.id, kind=e.kind, level=e.level, detected_at=iso(e.detected_at) or "",
+        confirmed_at=iso(e.confirmed_at), ended_at=iso(e.ended_at),
+        first_run_id=e.first_run_id, confirm_run_id=e.confirm_run_id,
+        from_path=e.from_path, to_path=e.to_path, diverge_hop=e.diverge_hop, changed_hops=e.changed_hops,
+        from_as_path=e.from_as_path, to_as_path=e.to_as_path, asn_changed=e.asn_changed,
+        from_isp=e.from_isp, to_isp=e.to_isp, isp_changed=e.isp_changed, switches=e.switches,
+    )
+
+
+async def _change_summary() -> dict[str, tuple[int, int, Optional[int]]]:
+    """series_id → (changes 24 h, AS-path changes 24 h, last confirmed change epoch ms)."""
+    since = datetime.now(timezone.utc) - timedelta(hours=24)
+    async with AsyncSessionLocal() as db:
+        rows = (await db.execute(
+            select(MtrPathEvent.series_id, func.count(), func.count().filter(MtrPathEvent.asn_changed.is_(True)),
+                   func.max(MtrPathEvent.confirmed_at))
+            .where(MtrPathEvent.kind == "change", MtrPathEvent.confirmed_at >= since)
+            .group_by(MtrPathEvent.series_id))).all()
+    return {sid: (n, n_as, int(last.timestamp() * 1000) if last else None) for sid, n, n_as, last in rows}
+
+
+def _to_read(t: MtrSeries, m: Optional[dict], changes: Optional[tuple[int, int, Optional[int]]] = None
+             ) -> MtrSeriesRead:
     s = get_settings()
     m = m or {}
+    n, n_as, last_change = changes or (0, 0, None)
+    status_ = mtr_qb.derive_status(t.enabled, t.expected_down, m, s.PING_WARN_LOSS_PCT, s.PING_WARN_LATENCY_MS)
+    if status_ == "up" and last_change and time.time() * 1000 - last_change < _RECENT_CHANGE_MS:
+        status_ = "path_changed"
     return MtrSeriesRead(
         id=t.id, cluster=t.cluster, source_name=t.source_name, source_site=t.source_site,
         label=t.label, display_name=t.display_name or t.label, custom_name=t.display_name,
         group_name=t.group_name, target_name=t.target_name, protocol=t.protocol, port=t.port,
         tos=t.tos, source_ip=t.source_ip, expect_isp=t.expect_isp,
         expected_down=t.expected_down, enabled=t.enabled,
-        status=mtr_qb.derive_status(t.enabled, t.expected_down, m,
-                                    s.PING_WARN_LOSS_PCT, s.PING_WARN_LATENCY_MS),
+        status=status_,
         failover_isp=m.get("failover_isp"),
+        flapping=bool(t.enabled and (t.tracker_state or {}).get("flap")),
+        changes_24h=n, as_changes_24h=n_as, last_change_ms=last_change,
         quality=MtrQuality(**{k: m[k] for k in MtrQuality.model_fields if k in m}),
         latest=MtrRun(**m["latest"]) if m.get("latest") else None,
         analysis=MtrAnalysis(**m["analysis"]) if m.get("analysis") else None,
@@ -283,11 +347,12 @@ async def list_series(current_user=Depends(get_current_user)):
     live, err = await safe_query(mtr_qb.mtr_live, "mtr_live", pairs_by_cluster=pairs, gte_ms=gte, lte_ms=lte)
     meta = build_meta(int((time.monotonic() - t0) * 1000), degraded, err)
     live = live or {}
+    changes = await _change_summary()
     s = get_settings()
     return APIResponse.ok(data=MtrSeriesList(
         window_ms=mtr_qb.LIVE_WINDOW_MS, failover_runs=mtr_qb.FAILOVER_K,
         warn_loss_pct=s.PING_WARN_LOSS_PCT, warn_latency_ms=s.PING_WARN_LATENCY_MS,
-        series=[_to_read(t, live.get((t.cluster, t.source_name, t.label))) for t in series],
+        series=[_to_read(t, live.get((t.cluster, t.source_name, t.label)), changes.get(t.id)) for t in series],
     ), meta=meta)
 
 
@@ -308,7 +373,31 @@ async def series_detail(
     meta = build_meta(int((time.monotonic() - t0) * 1000), degraded, err)
     data = data or {"bucket_seconds": mtr_qb.bucket_seconds(gte_ms, lte_ms), "stats": {}, "points": [],
                     "variants": [], "hop_series": [], "latest": None, "analysis": None}
-    return APIResponse.ok(data=MtrDetail(gte_ms=gte_ms, lte_ms=lte_ms, **data), meta=meta)
+    g, l_ = datetime.fromtimestamp(gte_ms / 1000, timezone.utc), datetime.fromtimestamp(lte_ms / 1000, timezone.utc)
+    async with AsyncSessionLocal() as db:
+        events = (await db.execute(
+            select(MtrPathEvent).where(MtrPathEvent.series_id == series_id, MtrPathEvent.detected_at <= l_,
+                                       (MtrPathEvent.ended_at.is_(None)) | (MtrPathEvent.ended_at >= g))
+            .order_by(MtrPathEvent.detected_at).limit(200))).scalars().all()
+    return APIResponse.ok(data=MtrDetail(gte_ms=gte_ms, lte_ms=lte_ms, events=[_event(e) for e in events], **data),
+                          meta=meta)
+
+
+@router.get("/series/{series_id}/events", response_model=APIResponse[MtrEventsPage])
+async def series_events(
+    series_id: str,
+    limit: int = Query(25, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    current_user=Depends(get_current_user),
+):
+    """Path change log (plan §2.2): confirmed changes and flapping periods, newest first."""
+    async with AsyncSessionLocal() as db:
+        await _get_series(db, series_id)
+        cond = MtrPathEvent.series_id == series_id
+        total = (await db.execute(select(func.count()).select_from(MtrPathEvent).where(cond))).scalar_one()
+        rows = (await db.execute(select(MtrPathEvent).where(cond).order_by(MtrPathEvent.detected_at.desc())
+                                 .limit(limit).offset(offset))).scalars().all()
+    return APIResponse.ok(data=MtrEventsPage(total=total, events=[_event(e) for e in rows]))
 
 
 @router.get("/series/{series_id}/runs", response_model=APIResponse[MtrRunsPage])

@@ -9,10 +9,11 @@ import TimeRangePicker, { type CustomTimeRange } from "@/components/panels/TimeR
 import type { Envelope } from "@/components/network-devices/types";
 import { PingChart } from "@/components/ping/PingTargetDetail";
 import type { MtrDetail, MtrSeries } from "./types";
-import { STATUS_STYLE, fmtMs, fmtPct, probeLabel, statusNote } from "./types";
+import { NOTE_TONE, STATUS_STYLE, fmtMs, fmtPct, probeLabel, statusNote } from "./types";
 import { HopChain } from "./HopChain";
 import { HopTable } from "./HopTable";
 import { RunHistory } from "./RunHistory";
+import { ChangeLog } from "./ChangeLog";
 import { LabelMarker, uplinkOf } from "./MtrSeriesTable";
 
 const DEFAULT_PRESET = "1h";
@@ -154,6 +155,15 @@ export function MtrSeriesDetail({
     for (const h of d?.hop_series ?? []) row[`Hop ${h.hop}`] = h.points.find((x) => x.ts_ms === p.ts_ms)?.avg_ms ?? null;
     return row;
   });
+  // Path-change markers (plan §1.3): a vertical line at the bucket holding the confirming run;
+  // flapping marks where it started.
+  const points = d?.points ?? [];
+  const markers = (d?.events ?? []).flatMap((e) => {
+    const at = new Date(e.kind === "change" ? e.confirmed_at ?? e.detected_at : e.detected_at).getTime();
+    let i = -1;
+    points.forEach((p, j) => { if (p.ts_ms <= at) i = j; });
+    return i < 0 ? [] : [{ x: chartData[i].timestamp, label: e.kind === "change" ? (e.asn_changed ? "AS path change" : "path change") : "unstable" }];
+  });
   const variantIndex = new Map((d?.variants ?? []).map((v, i) => [v.path_hash, i]));
   const variantColor = (hash: string | null) =>
     hash != null && variantIndex.has(hash) ? VARIANT_COLORS[variantIndex.get(hash)! % VARIANT_COLORS.length] : "#cbd5e1";
@@ -212,7 +222,8 @@ export function MtrSeriesDetail({
         </span>
         <span>ToS <span className="font-mono text-foreground">{series.tos ?? "—"}</span> · source IP <span className="font-mono">{series.source_ip ?? "—"}</span></span>
         <span>AS path <span className="font-mono text-foreground">{run?.as_path || "—"}</span></span>
-        {note ? <span className={cn(note.tone === "danger" && "text-red-600 dark:text-red-400", note.tone === "warn" && "text-amber-600 dark:text-amber-400")}>{note.text}</span> : null}
+        {note ? <span className={NOTE_TONE[note.tone]}>{note.text}</span> : null}
+        <span>{series.changes_24h} path change{series.changes_24h === 1 ? "" : "s"} in 24 h</span>
       </div>
 
       {/* Stat tiles — OverviewCards.Kpi markup */}
@@ -250,13 +261,13 @@ export function MtrSeriesDetail({
 
       <div className="space-y-4 mb-4">
         <PingChart title="End-to-end latency (ms)" loading={loading} data={chartData} bucketMs={bucketMs}
-          categories={["Avg latency", "Worst latency"]} colors={["#3b82f6", "#f97316"]} unit="ms" onRangeSelect={applyZoom} />
+          categories={["Avg latency", "Worst latency"]} colors={["#3b82f6", "#f97316"]} unit="ms" onRangeSelect={applyZoom} markers={markers} />
         <PingChart title="End-to-end loss (%)" loading={loading} data={chartData} bucketMs={bucketMs}
-          categories={["Packet loss"]} colors={["#ef4444"]} unit="%" onRangeSelect={applyZoom} />
+          categories={["Packet loss"]} colors={["#ef4444"]} unit="%" onRangeSelect={applyZoom} markers={markers} />
         <PingChart title="Jitter (ms)" loading={loading} data={chartData} bucketMs={bucketMs}
-          categories={["Jitter"]} colors={["#8b5cf6"]} unit="ms" onRangeSelect={applyZoom} />
+          categories={["Jitter"]} colors={["#8b5cf6"]} unit="ms" onRangeSelect={applyZoom} markers={markers} />
         <PingChart title="Per-hop latency (ms) — 6 hops that move most" loading={loading} data={hopData} bucketMs={bucketMs}
-          categories={hopKeys} colors={HOP_COLORS.slice(0, hopKeys.length)} unit="ms" onRangeSelect={applyZoom} />
+          categories={hopKeys} colors={HOP_COLORS.slice(0, hopKeys.length)} unit="ms" onRangeSelect={applyZoom} markers={markers} />
       </div>
 
       {/* Path variants in range (plan §1.3 #4) */}
@@ -312,7 +323,9 @@ export function MtrSeriesDetail({
         </div>
       </div>
 
-      <RunHistory seriesId={series.id} gteMs={gteMs} lteMs={lteMs} variantColor={variantColor} />
+      <ChangeLog seriesId={series.id} refreshMs={refreshMs} />
+
+      <RunHistory seriesId={series.id} gteMs={gteMs} lteMs={lteMs} variantColor={variantColor} events={d?.events ?? []} />
 
       <p className="text-xs text-muted-foreground border-t border-border pt-3 mt-4">
         Status comes from the end-to-end result only: Unreachable = the latest run did not reach the target; Degraded =

@@ -4,7 +4,7 @@ import { useMemo, useState, type MouseEvent } from "react";
 import { apiFetch } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import type { MtrSeries } from "./types";
-import { HOP_DOT, STATUS_RANK, STATUS_STYLE, fmtAge, fmtMs, fmtPct, probeLabel, statusNote } from "./types";
+import { HOP_DOT, NOTE_TONE, STATUS_RANK, STATUS_STYLE, fmtAge, fmtMs, fmtPct, probeLabel, statusNote } from "./types";
 
 export type MtrView = "table" | "map";
 
@@ -90,7 +90,7 @@ export function MtrSeriesTable({
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [bulkBusy, setBulkBusy] = useState(false);
-  const cols = isAdmin ? 12 : 9;
+  const cols = isAdmin ? 13 : 10;
 
   const grouped = useMemo(() => {
     const bySite = new Map<string, MtrSeries[]>();
@@ -176,6 +176,7 @@ export function MtrSeriesTable({
               <th className="text-right px-3 py-2 font-medium">Hops</th>
               <th className="text-right px-3 py-2 font-medium">Latency</th>
               <th className="text-right px-3 py-2 font-medium">Loss</th>
+              <th className="text-right px-3 py-2 font-medium">Changes 24h</th>
               <th className="text-right px-3 py-2 font-medium">Seen</th>
               {isAdmin ? (
                 <>
@@ -234,6 +235,14 @@ export function uplinkOf(s: MtrSeries): { text: string; sub: string; tone: "warn
 }
 
 export function LabelMarker({ s }: { s: MtrSeries }) {
+  if (s.flapping) {
+    return (
+      <span className="inline-flex items-center px-1.5 py-0 rounded-full text-[11px] font-medium badge-warning"
+        title="3 or more path switches in the last 30 minutes">
+        ⇋ Path unstable
+      </span>
+    );
+  }
   if (s.failover_isp) {
     return (
       <span className="inline-flex items-center px-1.5 py-0 rounded-full text-[11px] font-medium badge-warning">
@@ -341,12 +350,7 @@ function SiteRows({
                 </td>
                 <td className="px-3 py-1.5">
                   <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium ${st.badge}`}>{st.label}</span>
-                  {note ? (
-                    <div className={cn("text-[11px] mt-0.5",
-                      note.tone === "danger" ? "text-red-600 dark:text-red-400" : note.tone === "warn" ? "text-amber-600 dark:text-amber-400" : "text-muted-foreground")}>
-                      {note.text}
-                    </div>
-                  ) : null}
+                  {note ? <div className={cn("text-[11px] mt-0.5", NOTE_TONE[note.tone])}>{note.text}</div> : null}
                 </td>
                 <td className="px-3 py-1.5">
                   <RouteStrip s={s} />
@@ -361,6 +365,10 @@ function SiteRows({
                 </td>
                 <td className={cn("px-3 py-1.5 text-right tabular-nums", s.status === "unreachable" && "text-red-600 dark:text-red-400")}>
                   {fmtPct(s.quality.loss_pct)}
+                </td>
+                <td className={cn("px-3 py-1.5 text-right tabular-nums", s.changes_24h ? "text-blue-600 dark:text-blue-400 font-medium" : "text-muted-foreground")}
+                  title={s.as_changes_24h ? `${s.as_changes_24h} with an AS-path change` : undefined}>
+                  {s.changes_24h}{s.as_changes_24h ? <span className="text-[10px]"> ({s.as_changes_24h} AS)</span> : null}
                 </td>
                 <td className="px-3 py-1.5 text-right tabular-nums text-muted-foreground">{fmtAge(s.latest?.ts)}</td>
                 {isAdmin ? (

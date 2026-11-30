@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     DateTime,
     Float,
@@ -905,6 +906,17 @@ class MtrSeries(Base):
     enabled: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default=text("true")
     )
+    # Path-change tracker (plan §3.5). State = current path with per-hop known IP sets, the
+    # pending candidate, ECMP transients, recent switches and the flapping flag.
+    tracker_state: Mapped[Optional[dict]] = mapped_column(
+        JSONB, nullable=True, comment="Path-change tracker state (plan §3.3–3.5)"
+    )
+    watermark_ms: Mapped[Optional[int]] = mapped_column(
+        BigInteger, nullable=True, comment="@timestamp of the last run the tracker processed"
+    )
+    watermark_run_id: Mapped[Optional[str]] = mapped_column(
+        String(32), nullable=True, comment="run_id of the last run the tracker processed"
+    )
     created_by: Mapped[Optional[str]] = mapped_column(
         UUID(as_uuid=False), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
@@ -913,4 +925,51 @@ class MtrSeries(Base):
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=text("now()"), onupdate=_utcnow, nullable=False
+    )
+
+
+class MtrPathEvent(Base):
+    """A confirmed path change or a flapping period of one curated MTR path (plan §3.5).
+    Kept 180 days (plan §9 #5)."""
+    __tablename__ = "mtr_path_events"
+    __table_args__ = (Index("ix_mtr_path_events_series_detected", "series_id", "detected_at"),)
+
+    id: Mapped[str] = mapped_column(
+        UUID(as_uuid=False), primary_key=True, default=_new_uuid
+    )
+    series_id: Mapped[str] = mapped_column(
+        UUID(as_uuid=False), ForeignKey("mtr_series.id", ondelete="CASCADE"), nullable=False
+    )
+    kind: Mapped[str] = mapped_column(String(16), nullable=False, comment="change | flapping")
+    level: Mapped[str] = mapped_column(String(4), nullable=False, default="L2", comment="comparison level")
+    detected_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, comment="first run of the new path / first switch"
+    )
+    confirmed_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True, comment="run that confirmed the change (K-th)"
+    )
+    ended_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True, comment="next confirmed change / flapping cleared"
+    )
+    first_run_id: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    confirm_run_id: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    from_path: Mapped[Optional[list]] = mapped_column(JSONB, nullable=True, comment="hop IPs before")
+    to_path: Mapped[Optional[list]] = mapped_column(JSONB, nullable=True, comment="hop IPs after")
+    diverge_hop: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    changed_hops: Mapped[Optional[list]] = mapped_column(JSONB, nullable=True)
+    from_as_path: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    to_as_path: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    asn_changed: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    from_isp: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    to_isp: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    isp_changed: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    switches: Mapped[Optional[int]] = mapped_column(
+        Integer, nullable=True, comment="flapping: switches in the 30-min window when it started"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("now()"), nullable=False
     )
