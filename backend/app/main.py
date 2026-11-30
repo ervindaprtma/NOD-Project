@@ -25,6 +25,7 @@ from app.api import (
     ha,
     interface_stats,
     logs,
+    mtr,
     network_devices,
     notifications,
     overview,
@@ -296,6 +297,7 @@ app.include_router(interface_stats.router)
 app.include_router(device_uptime.router)
 app.include_router(network_devices.router)
 app.include_router(ping.router)
+app.include_router(mtr.router)
 app.include_router(topology.router)
 app.include_router(resources.router)
 app.include_router(vpn.router)

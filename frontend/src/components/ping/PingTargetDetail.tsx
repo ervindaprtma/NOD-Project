@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import useSWR from "swr";
 import { swrFetcher } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -9,6 +10,7 @@ import TimeRangePicker, { type CustomTimeRange } from "@/components/panels/TimeR
 import { AreaChart } from "@/components/charts/AreaChart";
 import { ChartFrame } from "@/components/network-devices/ChartFrame";
 import type { Envelope } from "@/components/network-devices/types";
+import type { MtrSeriesList } from "@/components/mtr/types";
 import type { PingSeriesData, PingTarget } from "./types";
 import { STATUS_STYLE, fmtMs } from "./types";
 
@@ -145,6 +147,9 @@ export function PingTargetDetail({
     Jitter: p.jitter_ms,
   }));
   const st = STATUS_STYLE[target.status];
+  // Cross-link (MTR plan §1.1): a curated MTR path to the same destination.
+  const { data: mtr } = useSWR<Envelope<MtrSeriesList>>("/api/v1/mtr/series", swrFetcher, { revalidateOnFocus: false });
+  const mtrPath = mtr?.data?.series.find((s) => s.target_name === target.url || s.latest?.target_ip === target.url);
 
   return (
     <div>
@@ -166,6 +171,12 @@ export function PingTargetDetail({
             <button onClick={onEdit} className="px-2.5 py-1 text-xs rounded-md border border-border hover:bg-muted/50">
               ✎ Edit
             </button>
+          ) : null}
+          {mtrPath ? (
+            <Link href={`/dashboard/mtr?series=${mtrPath.id}`}
+              className="px-2.5 py-1 text-xs rounded-md border border-border hover:bg-muted/50 text-muted-foreground">
+              View path (MTR)
+            </Link>
           ) : null}
         </div>
         <div className="ml-auto flex items-center gap-2 flex-wrap">
@@ -253,7 +264,8 @@ function Kpi({ label, value }: { label: string; value: string }) {
 }
 
 // Chart card — SD-WAN SlaTimeseriesChart markup, body wrapped in ChartFrame (⤢ full screen).
-function PingChart({
+// Also used by the MTR Monitor detail so both pages draw identical charts.
+export function PingChart({
   title, loading, data, categories, colors, unit, bucketMs, onRangeSelect,
 }: {
   title: string;

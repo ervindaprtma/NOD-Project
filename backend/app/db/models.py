@@ -846,3 +846,71 @@ class PingTarget(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=text("now()"), onupdate=_utcnow, nullable=False
     )
+
+
+# ─────────────────────────────────────────────────────────────────
+# MTR Monitor (plans/2026-11-25_mtr-path-monitor-plan.md §1.1a, §3.5)
+# Curated MTR paths. Runs and hops are read from mtr-network-* in OpenSearch at request
+# time; this table stores which (probe, targets.json label) pairs are monitored, the
+# read-only info captured when the admin added them, and admin display metadata.
+# ─────────────────────────────────────────────────────────────────
+
+
+class MtrSeries(Base):
+    """A curated MTR path. Identity = (source_name, label); both fixed after create."""
+    __tablename__ = "mtr_series"
+    __table_args__ = (UniqueConstraint("source_name", "label", name="uq_mtr_series_source_label"),)
+
+    id: Mapped[str] = mapped_column(
+        UUID(as_uuid=False), primary_key=True, default=_new_uuid
+    )
+    cluster: Mapped[str] = mapped_column(
+        String(8), nullable=False, comment="OpenSearch cluster the probe writes to: dc | drc"
+    )
+    source_name: Mapped[str] = mapped_column(
+        String(128), nullable=False, comment="source.name — the probe machine"
+    )
+    source_site: Mapped[str] = mapped_column(
+        String(64), nullable=False, comment="source.site, e.g. Site_FGT_Office"
+    )
+    label: Mapped[str] = mapped_column(
+        String(255), nullable=False, comment="target.label — the targets.json entry name"
+    )
+    target_name: Mapped[str] = mapped_column(
+        String(253), nullable=False, comment="target.name (IP or DNS name), info only"
+    )
+    protocol: Mapped[str] = mapped_column(
+        String(8), nullable=False, comment="probe.protocol: icmp | tcp | udp, info only"
+    )
+    port: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, comment="probe.port, info only")
+    tos: Mapped[Optional[int]] = mapped_column(
+        Integer, nullable=True, comment="probe.tos (SD-WAN steering class), info only"
+    )
+    source_ip: Mapped[Optional[str]] = mapped_column(
+        String(45), nullable=True, comment="probe.source_ip, info only"
+    )
+    expect_isp: Mapped[Optional[str]] = mapped_column(
+        String(64), nullable=True, comment="target.expect_isp from targets.json, info only"
+    )
+    display_name: Mapped[Optional[str]] = mapped_column(
+        String(255), nullable=True, comment="Admin-set name; NULL = label"
+    )
+    group_name: Mapped[Optional[str]] = mapped_column(
+        String(64), nullable=True, comment="Admin group; defaults to target.group"
+    )
+    expected_down: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false"),
+        comment="Known-down path: shown slate, excluded from incident counts",
+    )
+    enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("true")
+    )
+    created_by: Mapped[Optional[str]] = mapped_column(
+        UUID(as_uuid=False), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("now()"), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("now()"), onupdate=_utcnow, nullable=False
+    )
