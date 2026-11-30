@@ -333,8 +333,8 @@ def generate_docx_report(context: dict[str, Any], output_path: Path) -> Path:
                     s.get("site", "—"),
                     s.get("link", "—"),
                     s.get("link_type", "—"),
-                    f"{s.get('avg_latency', 0):.1f}",
-                    f"{s.get('avg_jitter', 0):.1f}",
+                    f"{s.get('avg_latency', 0):.2f}",
+                    f"{s.get('avg_jitter', 0):.2f}",
                     f"{s.get('avg_packet_loss', 0):.2f}",
                     s.get("sla_compliance", "—"),
                 ])

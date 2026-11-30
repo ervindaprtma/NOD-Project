@@ -1261,8 +1261,8 @@ async def build_report_context(
                             "site_id": site,
                             "link": link_label,
                             "link_type": link_type,
-                            "avg_latency": round(float(avg_lat), 1),
-                            "avg_jitter": round(float(avg_jit), 1),
+                            "avg_latency": round(float(avg_lat), 2),
+                            "avg_jitter": round(float(avg_jit), 2),
                             "avg_packet_loss": round(float(avg_pl), 2),
                         }
                         row.update(_sla_link_compliance(

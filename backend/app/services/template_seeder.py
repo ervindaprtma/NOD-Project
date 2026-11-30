@@ -308,7 +308,7 @@ SEED_TEMPLATES: list[dict] = [
                        "Probes with no reply are ignored (use Ping Target Down for outages). "
                        "Uses the 'Ping Quality' message.",
         "body_template": "Ping High Latency: {{ name }}\n{% if target_name %}Target: {{ target_name }}\n{% endif %}"
-                         "Latency: {{ metric_value|round(1) }} ms  (limit {{ condition }} {{ threshold }} ms)\n"
+                         "Latency: {{ metric_value|round(2) }} ms  (limit {{ condition }} {{ threshold }} ms)\n"
                          "Site: {{ site_name }}",
         "underlying_kind": "single",
         "locked_fields": {
@@ -526,7 +526,7 @@ def _ping_reach_body() -> str:
         "━━━━━━━━━━━━━━━━━━\n"
         "🟢 Replying again"
         "{% if ping_loss_pct is defined and ping_loss_pct is not none %} — loss {{ ping_loss_pct|round(1) }}%{% endif %}"
-        "{% if ping_avg_ms is defined and ping_avg_ms is not none %}, latency {{ ping_avg_ms|round(1) }} ms{% endif %}\n"
+        "{% if ping_avg_ms is defined and ping_avg_ms is not none %}, latency {{ ping_avg_ms|round(2) }} ms{% endif %}\n"
         "Status : NORMAL\n"
         "━━━━━━━━━━━━━━━━━━\n"
         "🎉 Target reachable again."
@@ -740,12 +740,12 @@ SEED_NOTIFICATION_TEMPLATES: list[dict] = [
     # Ping Monitor — "Ping Quality" (DEGRADED / RECOVERED) for packet-loss and latency rules;
     # metric_label / metric_unit say which one fired.
     _grafana_tpl("Ping Quality", "📶", "PING QUALITY", "Ping",
-        "<b>{{ metric_label }}:</b> <b>{{ metric_value|round(1) }}{% if metric_unit %} {{ metric_unit }}{% endif %}</b>"
+        "<b>{{ metric_label }}:</b> <b>{{ metric_value|round(2) }}{% if metric_unit %} {{ metric_unit }}{% endif %}</b>"
         " (limit " + _L + "{% if metric_unit %} {{ metric_unit }}{% endif %})"
         "{% if ping_url is defined and ping_url %}\n🌐 <b>URL:</b> {{ ping_url|e }}{% endif %}"
         "{% if ping_loss_pct is defined and ping_loss_pct is not none %}\n📊 <b>Now:</b> loss {{ ping_loss_pct|round(1) }}%"
-        "{% if ping_avg_ms is defined and ping_avg_ms is not none %} · latency {{ ping_avg_ms|round(1) }} ms{% endif %}{% endif %}",
-        "<b>{{ metric_label }}:</b> {{ metric_value|round(1) }}{% if metric_unit %} {{ metric_unit }}{% endif %}"
+        "{% if ping_avg_ms is defined and ping_avg_ms is not none %} · latency {{ ping_avg_ms|round(2) }} ms{% endif %}{% endif %}",
+        "<b>{{ metric_label }}:</b> {{ metric_value|round(2) }}{% if metric_unit %} {{ metric_unit }}{% endif %}"
         " (limit " + _L + "{% if metric_unit %} {{ metric_unit }}{% endif %})",
         "⚠️ Check link congestion / ISP / path to target", "🎉 Ping quality back to normal."),
 ]

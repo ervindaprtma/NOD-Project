@@ -60,11 +60,10 @@ export function formatBytes(n: number): string {
   return `${(n / 1024 ** 3).toFixed(2)} GB`;
 }
 
-/** Format milliseconds for display. When alwaysMs is true, always show as ms (no µs/s conversion). */
+/** Format milliseconds for display: always ms with 2 decimals, so sub-ms LAN values read
+ *  "0.73 ms" (never converted to µs). Values ≥ 1000 ms show as seconds unless alwaysMs. */
 export function formatMs(ms: number, alwaysMs?: boolean): string {
-  if (alwaysMs) return `${ms.toFixed(1)} ms`;
-  if (ms < 1) return `${(ms * 1000).toFixed(1)} µs`;
-  if (ms < 1000) return `${ms.toFixed(1)} ms`;
+  if (alwaysMs || ms < 1000) return `${ms.toFixed(2)} ms`;
   return `${(ms / 1000).toFixed(2)} s`;
 }
 
