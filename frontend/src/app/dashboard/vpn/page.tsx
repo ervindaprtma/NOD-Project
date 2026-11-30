@@ -4,7 +4,7 @@ import { useState, useRef, useEffect } from "react";
 import useSWR from "swr";
 import { swrFetcherLong, getAccessToken } from "@/lib/api";
 import { cn, matchTextFilter } from "@/lib/utils";
-import { TIME_PRESETS, REFRESH_INTERVALS, formatBytes, getDefaultTimeRange } from "@/lib/constants";
+import { TIME_PRESETS, REFRESH_INTERVALS, formatBytes, getDefaultTimeRange, formatDateTime } from "@/lib/constants";
 import TimeRangePicker, { type CustomTimeRange } from "@/components/panels/TimeRangePicker";
 import { DegradedBanner } from "@/components/panels/DegradedBanner";
 import type { ResponseMeta } from "@/types";
@@ -41,11 +41,7 @@ function fmtTs(ts: number): string {
   // Always date + time + WIB. Session logic is WIB-based (midnight cuts, 9h cap),
   // so pin the display to WIB and always show the date — a bare time is ambiguous
   // across days (a session's start and end could land on different dates).
-  return new Date(ts).toLocaleString("en-US", {
-    timeZone: "Asia/Jakarta",
-    month: "short", day: "numeric",
-    hour: "2-digit", minute: "2-digit", second: "2-digit",
-  }) + " WIB";
+  return formatDateTime(ts, { seconds: true, timeZone: "Asia/Jakarta" }) + " WIB";
 }
 
 export default function VPNPage() {
@@ -149,7 +145,7 @@ export default function VPNPage() {
     const from = new Date(range.gte_ms);
     const to = new Date(range.lte_ms);
     setCustomRangeLabel(
-      `${from.toLocaleDateString("en-US", { month: "short", day: "numeric" })} ${from.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" })} — ${to.toLocaleDateString("en-US", { month: "short", day: "numeric" })} ${to.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" })}`
+      `${formatDateTime(from)} — ${formatDateTime(to)}`
     );
   }
 

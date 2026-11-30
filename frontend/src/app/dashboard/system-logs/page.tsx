@@ -4,6 +4,7 @@ import { useState, useMemo, Fragment } from "react";
 import useSWR from "swr";
 import { swrFetcher, getAccessToken } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import { formatDateTime } from "@/lib/constants";
 
 type Level = "INFO" | "ALERT" | "ERROR" | "WARNING";
 const LEVELS: Level[] = ["INFO", "ALERT", "ERROR", "WARNING"];
@@ -221,7 +222,7 @@ export default function SystemLogsPage() {
                       onClick={() => setExpanded(expanded === log.id ? null : log.id)}
                       className="border-b last:border-0 hover:bg-muted/30 transition-colors cursor-pointer">
                       <td className="py-2.5 px-3 text-xs font-mono whitespace-nowrap">
-                        {new Date(log.ts).toLocaleString("en-GB", { timeZone: "Asia/Jakarta" })}
+                        {formatDateTime(log.ts, { seconds: true, timeZone: "Asia/Jakarta" })}
                       </td>
                       <td className="py-2.5 px-3">
                         <span className={cn("px-2 py-0.5 rounded text-[11px] font-medium", LEVEL_BADGE[log.level])}>

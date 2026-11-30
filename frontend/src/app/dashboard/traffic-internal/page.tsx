@@ -5,7 +5,7 @@ import useSWR from "swr";
 import * as d3Sankey from "d3-sankey";
 import { swrFetcherLong, getAccessToken } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import { TIME_PRESETS, REFRESH_INTERVALS, DEFAULT_REFRESH_MS, formatBytes, getDefaultTimeRange, TAB_TRIGGER_CLASS, formatBucketLabelWIB } from "@/lib/constants";
+import { TIME_PRESETS, REFRESH_INTERVALS, DEFAULT_REFRESH_MS, formatBytes, getDefaultTimeRange, TAB_TRIGGER_CLASS, formatBucketLabelWIB, formatDateTime } from "@/lib/constants";
 import type { TrafficInternalSummary, TrafficInternalChartData, TrafficInternalTableData, TrafficInternalTableRecord, SankeyResponse, SankeyNodeExt, SankeyLinkExt, ResponseMeta } from "@/types";
 import { DegradedBanner } from "@/components/panels/DegradedBanner";
 import TimeRangePicker, { type CustomTimeRange } from "@/components/panels/TimeRangePicker";
@@ -133,7 +133,7 @@ export default function TrafficInternalPage() {
     setGteMs(range.gte_ms); setLteMs(range.lte_ms); setActivePresetSeconds(0); setSelectedPreset("custom");
     prevIntervalRef.current = refreshInterval > 0 ? refreshInterval : DEFAULT_REFRESH_MS; setRefreshInterval(0); setShowCustomPicker(false);
     const from = new Date(range.gte_ms); const to = new Date(range.lte_ms);
-    setCustomRangeLabel(`${from.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "Asia/Jakarta" })} ${from.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Jakarta" })} — ${to.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "Asia/Jakarta" })} ${to.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Jakarta" })}`);
+    setCustomRangeLabel(`${formatDateTime(from, { timeZone: "Asia/Jakarta" })} — ${formatDateTime(to, { timeZone: "Asia/Jakarta" })}`);
   }
 
   function applyBrushRange(g: number, l: number) {
@@ -388,7 +388,7 @@ function FlowRecordsTable({ records }: { records: TrafficInternalTableRecord[] }
 }
 
 function appColor(index: number, total: number): string { const hue = (index * 360) / total, sat = 70 + (index % 3) * 10, lit = 45 + (index % 4) * 8; return `hsl(${hue}, ${sat}%, ${lit}%)`; }
-function formatStackTs(row: Record<string, any>, prevRow: Record<string, any> | null = null): string { const ts = row.timestampMs || row.timestamp; if (!ts) return ""; const ms = typeof ts === "number" ? ts : new Date(ts).getTime(); if (isNaN(ms)) return String(ts).slice(-8) || ""; const prevTs = prevRow ? (prevRow.timestampMs || prevRow.timestamp) : null; const prevMs = typeof prevTs === "number" ? prevTs : (prevTs ? new Date(prevTs).getTime() : null); return formatBucketLabelWIB(ms, (prevMs && !isNaN(prevMs)) ? prevMs : null); }
+function formatStackTs(row: Record<string, any>, prevRow: Record<string, any> | null = null): string { const ts = row.tsMs || row.timestampMs || row.timestamp; if (!ts) return ""; const ms = typeof ts === "number" ? ts : new Date(ts).getTime(); if (isNaN(ms)) return String(ts).slice(-8) || ""; const prevTs = prevRow ? (prevRow.tsMs || prevRow.timestampMs || prevRow.timestamp) : null; const prevMs = typeof prevTs === "number" ? prevTs : (prevTs ? new Date(prevTs).getTime() : null); return formatBucketLabelWIB(ms, (prevMs && !isNaN(prevMs)) ? prevMs : null); }
 
 function StackedBarChart({ data, serviceNames, onRangeSelect, bucketMs = 60_000 }: { data: Record<string, any>[]; serviceNames: string[]; onRangeSelect?: (gteMs: number, lteMs: number) => void; bucketMs?: number }) {
   const [hoveredBar, setHoveredBar] = useState<{ barIndex: number; sBreakdown: { svc: string; mbps: number; color: string }[]; x: number } | null>(null);

@@ -3,6 +3,7 @@
 import useSWR from "swr";
 import { swrFetcher } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import { formatDateTime } from "@/lib/constants";
 
 // ── Types (endpoint is admin-only; shapes are small, keep them local) ──
 interface SourceHealth {
@@ -186,7 +187,7 @@ export function SystemHealthTab() {
             <div key={e.id} className="flex items-start gap-3 px-4 py-2 border-b last:border-0 text-xs">
               <span aria-hidden>{e.event === "endpoint_down" ? "🔴" : "🟢"}</span>
               <span className="font-mono text-muted-foreground shrink-0">
-                {new Date(e.ts).toLocaleString()}
+                {formatDateTime(e.ts, { seconds: true })}
               </span>
               <span className="flex-1">{e.message}</span>
             </div>

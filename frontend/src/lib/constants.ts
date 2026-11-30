@@ -67,6 +67,25 @@ export function formatMs(ms: number, alwaysMs?: boolean): string {
   return `${(ms / 1000).toFixed(2)} s`;
 }
 
+/** NOD date/time display: "dd-mm-yyyy HH:mm" (24h), "dd-mm-yyyy HH:mm:ss" with seconds, or just the
+ *  time with timeOnly. timeZone defaults to the browser's; pass "Asia/Jakarta" for WIB.
+ *  Accepts epoch ms, an ISO string or a Date; an invalid value renders "—". */
+export function formatDateTime(
+  value: number | string | Date,
+  opts: { seconds?: boolean; timeZone?: string; timeOnly?: boolean } = {},
+): string {
+  const d = new Date(value);
+  if (isNaN(d.getTime())) return "—";
+  const p: Record<string, string> = {};
+  for (const part of new Intl.DateTimeFormat("en-GB", {
+    day: "2-digit", month: "2-digit", year: "numeric",
+    hour: "2-digit", minute: "2-digit", ...(opts.seconds ? { second: "2-digit" } : {}),
+    hourCycle: "h23", timeZone: opts.timeZone,
+  }).formatToParts(d)) p[part.type] = part.value;
+  const time = `${p.hour}:${p.minute}${opts.seconds ? `:${p.second}` : ""}`;
+  return opts.timeOnly ? time : `${p.day}-${p.month}-${p.year} ${time}`;
+}
+
 /** Format large numbers (K/M). */
 export function formatNumber(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
@@ -82,7 +101,7 @@ export function formatPercent(value: number): string {
 /**
  * Bucket label formatter for traffic charts (WIB / Asia/Jakarta).
  *
- * Always emits "DD MMM HH:MM[:SS]" so users can read each bucket's date
+ * Always emits "dd-mm-yyyy HH:mm[:ss]" so users can read each bucket's date
  * unambiguously — important when the queried window does NOT match the
  * current local date (e.g. yesterday's traffic shown today).
  *
@@ -94,16 +113,15 @@ export function formatPercent(value: number): string {
  * @param ms              Epoch milliseconds of the bucket.
  * @param prevMs          Epoch milliseconds of the previous bucket (or null).
  * @param includeSeconds  Include HH:MM:SS (true) or just HH:MM (false).
- * @param alwaysDate      If true, always include "DD MMM " prefix.
+ * @param alwaysDate      If true, always include the "dd-mm-yyyy " prefix.
  *                        If false, omit prefix when same day as prev bucket.
  *
  * Example output (alwaysDate=true) for a 24h cross-day window:
- *   "29 Jun 09:00:00", "29 Jun 10:00:00", ..., "29 Jun 23:00:00",
- *   "30 Jun 00:00:00", "30 Jun 01:00:00", ..., "30 Jun 08:00:00"
+ *   "29-06-2026 09:00:00", "29-06-2026 10:00:00", ..., "30-06-2026 08:00:00"
  *
  * Example output (alwaysDate=false) for the same window:
- *   "29 Jun 09:00:00", "10:00:00", ..., "23:00:00",
- *   "30 Jun 00:00:00", "01:00:00", ..., "08:00:00"
+ *   "29-06-2026 09:00:00", "10:00:00", ..., "23:00:00",
+ *   "30-06-2026 00:00:00", "01:00:00", ..., "08:00:00"
  */
 export function formatBucketLabelWIB(
   ms: number,
@@ -112,14 +130,7 @@ export function formatBucketLabelWIB(
   alwaysDate: boolean = true,
 ): string {
   if (!ms || isNaN(ms)) return "";
-
-  const timeOpts: Intl.DateTimeFormatOptions = {
-    hour: "2-digit",
-    minute: "2-digit",
-    ...(includeSeconds ? { second: "2-digit" } : {}),
-    hour12: false,
-    timeZone: "Asia/Jakarta",
-  };
+  const opts = { seconds: includeSeconds, timeZone: "Asia/Jakarta" };
 
   // Compare dates in WIB by formatting YYYY-MM-DD in Jakarta.
   const dateKey = (d: Date) =>
@@ -127,17 +138,8 @@ export function formatBucketLabelWIB(
 
   const cur = new Date(ms);
   const prev = prevMs ? new Date(prevMs) : null;
-
-  const time = cur.toLocaleTimeString("en-US", timeOpts);
   const shouldIncludeDate = alwaysDate || !prev || dateKey(cur) !== dateKey(prev);
-  if (!shouldIncludeDate) return time;
-
-  const date = cur.toLocaleDateString("en-US", {
-    day: "2-digit",
-    month: "short",
-    timeZone: "Asia/Jakarta",
-  });
-  return `${date} ${time}`;
+  return formatDateTime(ms, { ...opts, timeOnly: !shouldIncludeDate });
 }
 
 /**

@@ -9,6 +9,7 @@ import {
   TIME_PRESETS, REFRESH_INTERVALS, DEFAULT_REFRESH_MS,
   formatBytes, getDefaultTimeRange, TAB_TRIGGER_CLASS,
   formatBucketLabelWIB,
+  formatDateTime,
 } from "@/lib/constants";
 import type {
   TrafficInboundSummary, TrafficInboundChartData,
@@ -173,7 +174,7 @@ export default function TrafficInboundPage() {
     prevIntervalRef.current = refreshInterval > 0 ? refreshInterval : DEFAULT_REFRESH_MS;
     setRefreshInterval(0); setShowCustomPicker(false);
     const from = new Date(range.gte_ms); const to = new Date(range.lte_ms);
-    setCustomRangeLabel(`${from.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "Asia/Jakarta" })} ${from.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Jakarta" })} — ${to.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "Asia/Jakarta" })} ${to.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Jakarta" })}`);
+    setCustomRangeLabel(`${formatDateTime(from, { timeZone: "Asia/Jakarta" })} — ${formatDateTime(to, { timeZone: "Asia/Jakarta" })}`);
   }
 
   function applyBrushRange(g: number, l: number) {
@@ -530,11 +531,11 @@ function serviceColor(index: number, total: number): string {
 }
 
 function formatStackTs(row: Record<string, any>, prevRow: Record<string, any> | null = null): string {
-  const ts = row.timestampMs || row.timestamp;
+  const ts = row.tsMs || row.timestampMs || row.timestamp;
   if (!ts) return "";
   const ms = typeof ts === "number" ? ts : new Date(ts).getTime();
   if (isNaN(ms)) return String(ts).slice(-8) || "";
-  const prevTs = prevRow ? (prevRow.timestampMs || prevRow.timestamp) : null;
+  const prevTs = prevRow ? (prevRow.tsMs || prevRow.timestampMs || prevRow.timestamp) : null;
   const prevMs = typeof prevTs === "number" ? prevTs : (prevTs ? new Date(prevTs).getTime() : null);
   return formatBucketLabelWIB(ms, (prevMs && !isNaN(prevMs)) ? prevMs : null);
 }

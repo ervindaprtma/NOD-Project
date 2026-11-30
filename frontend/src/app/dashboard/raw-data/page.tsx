@@ -4,7 +4,7 @@ import { useState, useMemo } from "react";
 import useSWR from "swr";
 import { swrFetcher, getAccessToken, hasMinRole } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import { TIME_PRESETS, formatBytes, getDefaultTimeRange } from "@/lib/constants";
+import { TIME_PRESETS, formatBytes, getDefaultTimeRange, formatDateTime } from "@/lib/constants";
 import { TagFilterField, splitChips } from "@/components/TagFilterField";
 import type { RawFlowRecord, APIResponse } from "@/types";
 
@@ -465,7 +465,7 @@ export default function RawDataPage() {
                       if (col.key === "timestamp") {
                         return (
                           <td key={col.key} className="py-2 px-3 font-mono whitespace-nowrap">
-                            {new Date(val as string).toLocaleString()}
+                            {formatDateTime(val as string, { seconds: true })}
                           </td>
                         );
                       }

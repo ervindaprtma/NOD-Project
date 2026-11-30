@@ -5,6 +5,8 @@ import useSWR from "swr";
 import { getAccessToken, apiFetch, hasMinRole, ApiError, getErrorMessage } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
+import { formatDateTime } from "@/lib/constants";
+import DateTimeInput from "@/components/panels/DateTimeInput";
 
 // ── Types ────────────────────────────────────────────────────
 
@@ -163,7 +165,7 @@ function formatBytes(b: number | null): string {
 
 function formatDate(iso: string | null): string {
   if (!iso) return "—";
-  return new Date(iso).toLocaleString();
+  return formatDateTime(iso, { seconds: true });
 }
 
 function statusBadge(s: string) {
@@ -584,17 +586,17 @@ export default function ReportsPage() {
               </div>
             ) : (
               <div className="flex items-center gap-2">
-                <input
-                  type="datetime-local"
+                <DateTimeInput
                   value={customGte}
-                  onChange={(e) => setCustomGte(e.target.value)}
+                  onChange={setCustomGte}
+                  aria-label="From (dd-mm-yyyy HH:mm)"
                   className="px-2 py-1.5 text-xs rounded-md border bg-background"
                 />
                 <span className="text-xs text-muted-foreground">to</span>
-                <input
-                  type="datetime-local"
+                <DateTimeInput
                   value={customLte}
-                  onChange={(e) => setCustomLte(e.target.value)}
+                  onChange={setCustomLte}
+                  aria-label="To (dd-mm-yyyy HH:mm)"
                   className="px-2 py-1.5 text-xs rounded-md border bg-background"
                 />
               </div>

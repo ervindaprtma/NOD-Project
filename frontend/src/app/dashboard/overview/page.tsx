@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import useSWR from "swr";
 import { swrFetcher, swrFetcherLong, getAccessToken } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import { TIME_PRESETS, REFRESH_INTERVALS, DEFAULT_REFRESH_MS, formatBytes, formatNumber, getDefaultTimeRange } from "@/lib/constants";
+import { TIME_PRESETS, REFRESH_INTERVALS, DEFAULT_REFRESH_MS, formatBytes, formatNumber, getDefaultTimeRange, formatDateTime } from "@/lib/constants";
 import type { OverviewData, TopASOrg, WanInterfaceSummary, SiteWanBandwidth, ResourceData, TrafficFlowSummary, TrafficInboundSummary, DeviceAvailabilityData } from "@/types";
 import TimeRangePicker, { type CustomTimeRange } from "@/components/panels/TimeRangePicker";
 
@@ -154,7 +154,7 @@ export default function OverviewPage() {
     const from = new Date(range.gte_ms);
     const to = new Date(range.lte_ms);
     setCustomRangeLabel(
-      `${from.toLocaleDateString("en-US", { month: "short", day: "numeric" })} ${from.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" })} — ${to.toLocaleDateString("en-US", { month: "short", day: "numeric" })} ${to.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" })}`
+      `${formatDateTime(from)} — ${formatDateTime(to)}`
     );
   }
 

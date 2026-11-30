@@ -4,6 +4,7 @@ import { useState, useMemo, Fragment } from "react";
 import useSWR from "swr";
 import { swrFetcher } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import { formatDateTime } from "@/lib/constants";
 
 const SEV: Record<string, string> = {
   CRITICAL: "bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-400 border-red-300",
@@ -39,7 +40,7 @@ interface LogDetail extends LogRow {
   sent_payloads: Record<string, any>;
 }
 
-const wib = (iso: string) => new Date(iso).toLocaleString("en-GB", { timeZone: "Asia/Jakarta" });
+const wib = (iso: string) => formatDateTime(iso, { seconds: true, timeZone: "Asia/Jakarta" });
 
 function duration(a: string, b: string): string {
   const m = Math.max(0, Math.round((new Date(b).getTime() - new Date(a).getTime()) / 60000));

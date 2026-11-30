@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import DateTimeInput from "./DateTimeInput";
 
 export interface CustomTimeRange {
   gte_ms: number;
@@ -17,7 +18,7 @@ interface TimeRangePickerProps {
 
 /**
  * FR-14: Custom date/time range picker with 24h warning dialog.
- * Uses native <input type="datetime-local"> — no external date library.
+ * Uses DateTimeInput (24h "dd-mm-yyyy HH:mm") — no external date library.
  */
 export default function TimeRangePicker({
   isOpen,
@@ -107,19 +108,19 @@ export default function TimeRangePicker({
         <div className="space-y-3">
           <div>
             <label className="text-xs text-muted-foreground block mb-1">From</label>
-            <input
-              type="datetime-local"
+            <DateTimeInput
               value={fromStr}
-              onChange={(e) => setFromStr(e.target.value)}
+              onChange={setFromStr}
+              aria-label="From (dd-mm-yyyy HH:mm)"
               className="w-full px-3 py-1.5 text-sm border rounded-md bg-background focus:outline-none focus:ring-1 focus:ring-primary"
             />
           </div>
           <div>
             <label className="text-xs text-muted-foreground block mb-1">To</label>
-            <input
-              type="datetime-local"
+            <DateTimeInput
               value={toStr}
-              onChange={(e) => setToStr(e.target.value)}
+              onChange={setToStr}
+              aria-label="To (dd-mm-yyyy HH:mm)"
               className="w-full px-3 py-1.5 text-sm border rounded-md bg-background focus:outline-none focus:ring-1 focus:ring-primary"
             />
           </div>

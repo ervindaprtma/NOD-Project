@@ -4,7 +4,7 @@ import { useState, useEffect } from "react";
 import useSWR from "swr";
 import { swrFetcherLong } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import { formatBytes, formatBucketLabelWIB, TIME_PRESETS } from "@/lib/constants";
+import { formatBytes, formatBucketLabelWIB, TIME_PRESETS, formatDateTime } from "@/lib/constants";
 import { AreaChart } from "@/components/charts/AreaChart";
 import { ChartFrame } from "./ChartFrame";
 import TimeRangePicker, { type CustomTimeRange } from "@/components/panels/TimeRangePicker";
@@ -62,9 +62,7 @@ export function InterfaceBandwidth({ refreshMs = 0 }: { refreshMs?: number }) {
     setSelectedPreset("custom");
     setShowCustomPicker(false);
     const f = new Date(range.gte_ms), t = new Date(range.lte_ms);
-    const fmt = (d: Date) =>
-      `${d.toLocaleDateString("en-US", { month: "short", day: "numeric" })} ${d.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" })}`;
-    setCustomRangeLabel(`${fmt(f)} — ${fmt(t)}`);
+    setCustomRangeLabel(`${formatDateTime(f)} — ${formatDateTime(t)}`);
   }
 
   return (

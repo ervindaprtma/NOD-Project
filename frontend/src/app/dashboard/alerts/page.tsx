@@ -6,6 +6,7 @@ import { swrFetcher, apiFetch, hasMinRole } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import type { AlertRule, AlertFieldCatalog, AlertEngineHealth, NotificationTemplate } from "@/types";
 import { AlertHistory } from "./AlertHistory";
+import { formatDateTime } from "@/lib/constants";
 
 // Compact relative time: "12s ago", "4m ago", "2h ago". Empty for null.
 function timeAgo(iso: string | null | undefined): string {
@@ -1160,7 +1161,7 @@ export default function AlertsPage() {
                                 ⚠ data delayed
                               </span>
                             ) : rule.last_evaluated_at ? (
-                              <span className="text-[9px] text-muted-foreground" title={new Date(rule.last_evaluated_at).toLocaleString()}>
+                              <span className="text-[9px] text-muted-foreground" title={formatDateTime(rule.last_evaluated_at, { seconds: true })}>
                                 {timeAgo(rule.last_evaluated_at)}
                               </span>
                             ) : (

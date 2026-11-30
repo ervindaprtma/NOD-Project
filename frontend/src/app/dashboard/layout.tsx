@@ -27,6 +27,7 @@ import {
   Bell,
   Menu,
 } from "lucide-react";
+import { formatDateTime } from "@/lib/constants";
 interface ActiveAlert {
   rule_id: string;
   rule_name: string;
@@ -298,7 +299,7 @@ export default function DashboardLayout({
                           </div>
                           <p className="text-xs text-muted-foreground mt-1">
                             {a.site_name || "—"}
-                            {a.since && <> · firing since {new Date(a.since).toLocaleString("en-GB", { timeZone: "Asia/Jakarta" })}</>}
+                            {a.since && <> · firing since {formatDateTime(a.since, { seconds: true, timeZone: "Asia/Jakarta" })}</>}
                           </p>
                         </button>
                       ))

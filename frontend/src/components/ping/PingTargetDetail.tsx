@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import useSWR from "swr";
 import { swrFetcher } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import { TIME_PRESETS, formatBucketLabelWIB, formatMs, formatPercent } from "@/lib/constants";
+import { TIME_PRESETS, formatBucketLabelWIB, formatMs, formatPercent, formatDateTime } from "@/lib/constants";
 import TimeRangePicker, { type CustomTimeRange } from "@/components/panels/TimeRangePicker";
 import { AreaChart } from "@/components/charts/AreaChart";
 import { ChartFrame } from "@/components/network-devices/ChartFrame";
@@ -32,10 +32,7 @@ function writeRangeToUrl(preset: string, gte: number, lte: number) {
 }
 
 function rangeLabel(g: number, l: number): string {
-  const f = (ms: number) => {
-    const d = new Date(ms);
-    return `${d.toLocaleDateString("en-US", { month: "short", day: "numeric" })} ${d.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" })}`;
-  };
+  const f = (ms: number) => formatDateTime(new Date(ms));
   return `${f(g)} — ${f(l)}`;
 }
 
@@ -313,7 +310,7 @@ function ContextNote({ target }: { target: PingTarget }) {
   else if (target.status === "disabled") text = "Monitoring disabled — values shown are historical only.";
   else if (target.status === "down") {
     text = target.last_seen_ms
-      ? `No ICMP reply on the latest probe (${new Date(target.last_seen_ms).toLocaleString("en-GB", { timeZone: "Asia/Jakarta" })} WIB).`
+      ? `No ICMP reply on the latest probe (${formatDateTime(target.last_seen_ms, { seconds: true, timeZone: "Asia/Jakarta" })} WIB).`
       : "No ICMP reply on the latest probe.";
   } else if (target.status === "no_data") text = "No probe data in the last 15 minutes — check the telegraf ping collector.";
   return text ? (
