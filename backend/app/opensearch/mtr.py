@@ -272,6 +272,85 @@ def tracker_runs_body(pairs: list[tuple[str, str]], gte_ms: int, lte_ms: int,
 # ── Parsing ──────────────────────────────────────────────────────
 
 
+# ── R-12 "Path Quality (MTR)" report (plan §5) ──────────────────
+
+REPORT_UNREACHED_MAX = 10_000  # Q-08: unreached runs listed per cluster for outage periods
+REPORT_HOTSPOTS = 20           # hops listed in the loss hotspot table
+_UNREACHED_GAP_MS = 90_000     # runs are 60 s apart: a longer gap starts a new outage period
+
+
+def _pairs_filter(pairs: list[tuple[str, str]]) -> dict:
+    """Exactly the curated (source.name, target.label) pairs — no cross-product of the two lists."""
+    return {"bool": {"should": [{"bool": {"filter": _series_filter(s, lbl)}} for s, lbl in pairs],
+                     "minimum_should_match": 1}}
+
+
+def report_body(pairs: list[tuple[str, str]], gte_ms: int, lte_ms: int, bucket_s: int) -> dict:
+    """Per path over the report range: quality (+ p95), distinct path hashes, ISP steering,
+    egress-filtered runs, uplinks and an E2E timeline for the chart."""
+    return {
+        "size": 0,
+        "query": _query("run", gte_ms, lte_ms, _pairs_filter(pairs)),
+        "aggs": {"series": {
+            "multi_terms": {"terms": [{"field": "source.name"}, {"field": "target.label"}],
+                            "size": min(len(pairs), _SERIES_SIZE) or 1},
+            "aggs": {
+                **_quality_aggs(),
+                "p95": {"percentiles": {"field": "run.rtt.avg", "percents": [95]}},
+                "variants": {"cardinality": {"field": "run.path_hash"}},
+                "steering": {"filters": {"filters": {
+                    "expected": {"term": {"run.isp_match": True}},
+                    "other": {"term": {"run.isp_match": False}},
+                }}},
+                # Reached, but no `isp` hop answered: the egress hop filters replies (plan §1.6).
+                "egress_filtered": {"filter": {"bool": {
+                    "filter": [{"term": {"run.reached": True}}],
+                    "must_not": [{"exists": {"field": "run.isp"}}],
+                }}},
+                "uplinks": {"terms": {"field": "run.isp", "size": 10}},
+                "over_time": {
+                    "date_histogram": {"field": "@timestamp", "fixed_interval": f"{bucket_s}s",
+                                       "min_doc_count": 0,
+                                       "extended_bounds": {"min": gte_ms, "max": lte_ms}},
+                    "aggs": {"avg_ms": {"avg": {"field": "run.rtt.avg"}},
+                             "loss_pct": {"avg": {"field": "run.loss_pct"}}},
+                },
+            },
+        }},
+    }
+
+
+def report_unreached_body(pairs: list[tuple[str, str]], gte_ms: int, lte_ms: int) -> dict:
+    """Unreached runs in time order — grouped into outage periods (listing, not arithmetic)."""
+    return {
+        "size": REPORT_UNREACHED_MAX,
+        "query": _query("run", gte_ms, lte_ms, _pairs_filter(pairs), {"term": {"run.reached": False}}),
+        "sort": [{"@timestamp": {"order": "asc"}}],
+        "_source": {"includes": ["@timestamp", "run_id", "source.name", "target.label"]},
+    }
+
+
+def report_hotspots_body(pairs: list[tuple[str, str]], gte_ms: int, lte_ms: int) -> dict:
+    """Answering hops that lost packets, most frequent first."""
+    return {
+        "size": 0,
+        "query": _query("hop", gte_ms, lte_ms, _pairs_filter(pairs),
+                        {"term": {"hop.responded": True}}, {"range": {"loss_pct": {"gt": 0}}}),
+        "aggs": {"hops": {
+            "terms": {"field": "hop.ip", "size": REPORT_HOTSPOTS},
+            "aggs": {
+                "avg_loss": {"avg": {"field": "loss_pct"}},
+                "worst_loss": {"max": {"field": "loss_pct"}},
+                "runs": {"cardinality": {"field": "run_id"}},
+                "target": {"max": {"field": "hop.is_last"}},
+                "paths": {"terms": {"field": "target.label", "size": 5}},
+                "info": {"top_hits": {"size": 1, "_source": {
+                    "includes": ["hop.asn", "hop.as_org", "hop.hostname", "hop.net"]}}},
+            },
+        }},
+    }
+
+
 def _val(agg: Optional[dict]) -> Optional[float]:
     v = (agg or {}).get("value")
     return float(v) if v is not None else None
@@ -637,3 +716,109 @@ async def mtr_run_hops(cluster: str, run_id: str, ts_ms: int) -> dict:
     hops = (await _hops_by_run(cluster, [run_id], gte, lte)).get(run_id, [])
     reached = any(h["is_last"] and h["responded"] for h in hops)
     return analyze_run(hops, reached)
+
+
+# ── R-12 report runner ──────────────────────────────────────────
+
+
+def parse_report_bucket(b: dict) -> dict:
+    steer = (b.get("steering") or {}).get("buckets") or {}
+    p95 = ((b.get("p95") or {}).get("values") or {}).get("95.0")
+    return {
+        **parse_quality(b),
+        "p95_ms": float(p95) if p95 is not None else None,
+        "variants": int((b.get("variants") or {}).get("value") or 0),
+        "on_expected": int((steer.get("expected") or {}).get("doc_count", 0)),
+        "on_other": int((steer.get("other") or {}).get("doc_count", 0)),
+        "egress_filtered": int((b.get("egress_filtered") or {}).get("doc_count", 0)),
+        "uplinks": [(u.get("key"), int(u.get("doc_count", 0)))
+                    for u in (b.get("uplinks") or {}).get("buckets", [])],
+        "timeline": [{"ts": int(t.get("key", 0)), "avg_ms": _val(t.get("avg_ms")),
+                      "loss_pct": _val(t.get("loss_pct")), "runs": int(t.get("doc_count", 0))}
+                     for t in (b.get("over_time") or {}).get("buckets", [])],
+    }
+
+
+def unreached_periods(srcs: list[dict]) -> dict[tuple[str, str], dict]:
+    """Group unreached runs (time-ordered) into outage periods per path. Two or more runs in a
+    row make a period; a lone failed run only counts as isolated."""
+    by_key: dict[tuple[str, str], list[tuple[int, str]]] = {}
+    for s in srcs:
+        key = ((s.get("source") or {}).get("name"), (s.get("target") or {}).get("label"))
+        ts = _ts_ms(s.get("@timestamp"))
+        if ts is not None:
+            by_key.setdefault(key, []).append((ts, s.get("run_id")))  # type: ignore[arg-type]
+    out: dict[tuple[str, str], dict] = {}
+    for key, runs in by_key.items():
+        groups: list[list[tuple[int, str]]] = []
+        for r in runs:
+            if groups and r[0] - groups[-1][-1][0] <= _UNREACHED_GAP_MS:
+                groups[-1].append(r)
+            else:
+                groups.append([r])
+        out[key] = {
+            "periods": [{"start_ms": g[0][0], "end_ms": g[-1][0], "runs": len(g), "last_run_id": g[-1][1]}
+                        for g in groups if len(g) >= 2],
+            "isolated": sum(1 for g in groups if len(g) == 1),
+        }
+    return out
+
+
+def _ts_ms(v: Any) -> Optional[int]:
+    if isinstance(v, (int, float)):
+        return int(v)
+    if isinstance(v, str):
+        from datetime import datetime
+        try:
+            return int(datetime.fromisoformat(v.replace("Z", "+00:00")).timestamp() * 1000)
+        except ValueError:
+            return None
+    return None
+
+
+def parse_hotspot(b: dict) -> dict:
+    info = (_hit_sources(b.get("info")) or [{}])[0].get("hop") or {}
+    net = info.get("net") or {}
+    return {
+        "ip": b.get("key"),
+        "hostname": info.get("hostname"),
+        "asn": info.get("asn"),
+        "as_org": info.get("as_org"),
+        "net": f"{net.get('type')} {net.get('name') or ''}".strip() if net.get("type") else None,
+        "samples": int(b.get("doc_count", 0)),
+        "runs": int((b.get("runs") or {}).get("value") or 0),
+        "avg_loss": _val(b.get("avg_loss")),
+        "worst_loss": _val(b.get("worst_loss")),
+        "is_target": bool(_val(b.get("target"))),
+        "paths": [p.get("key") for p in (b.get("paths") or {}).get("buckets", [])],
+    }
+
+
+async def mtr_report(cluster: str, pairs: list[tuple[str, str]], gte_ms: int, lte_ms: int) -> dict:
+    """R-12 data for one cluster: three queries in parallel (quality, unreached runs, loss
+    hotspots), then one hop query for the last run of every outage period (break point)."""
+    if not pairs or cluster not in CLUSTERS:
+        return {"series": {}, "outages": {}, "hotspots": []}
+    client = CLUSTERS[cluster]()
+    bucket_s = bucket_seconds(gte_ms, lte_ms)
+    main, unr, hot = await asyncio.gather(
+        safe_search(client, INDEX_PATTERN, report_body(pairs, gte_ms, lte_ms, bucket_s)),
+        safe_search(client, INDEX_PATTERN, report_unreached_body(pairs, gte_ms, lte_ms)),
+        safe_search(client, INDEX_PATTERN, report_hotspots_body(pairs, gte_ms, lte_ms)),
+    )
+    wanted = set(pairs)
+    series: dict[tuple[str, str], dict] = {}
+    for b in main.get("aggregations", {}).get("series", {}).get("buckets", []):
+        key = tuple(b.get("key") or ())
+        if key in wanted:
+            series[key] = parse_report_bucket(b)  # type: ignore[index]
+    outages = unreached_periods([h.get("_source", {}) for h in unr.get("hits", {}).get("hits", [])])
+    last_ids = [p["last_run_id"] for o in outages.values() for p in o["periods"]][:_MAX_HITS // HOPS_PER_RUN]
+    hops = await _hops_by_run(cluster, last_ids, gte_ms, lte_ms)
+    for o in outages.values():
+        for p in o["periods"]:
+            bp = analyze_run(hops.get(p["last_run_id"], []), False)["break_point"] if p["last_run_id"] in hops else None
+            p["break_point"] = bp
+    hotspots = [parse_hotspot(b) for b in hot.get("aggregations", {}).get("hops", {}).get("buckets", [])]
+    return {"series": series, "outages": outages, "hotspots": hotspots}
+

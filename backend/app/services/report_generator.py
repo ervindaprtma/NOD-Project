@@ -120,6 +120,9 @@ FRONTEND_TO_BACKEND_SECTION = {
         "device_table": "device_availability",
         "collector_gaps": "device_availability",
     },
+    # R-12: one data fetch; the template shows only the sub-sections picked (active_sections).
+    "R-12": {k: "mtr_path_quality" for k in
+             ("summary", "stability", "steering", "outages", "change_log", "hotspots", "charts")},
 }
 
 
@@ -2182,6 +2185,17 @@ async def build_report_context(
             "devices": dev_blocks,
         }
 
+    # ── R-12: Path Quality (MTR) ────────────────────────────────────
+    if report_type == "R-12" and (not sections or "mtr_path_quality" in sections):
+        from app.services.mtr_report import build_mtr_report
+
+        # `devices` carries the picked MTR path ids for R-12 (empty = every path of the sites).
+        try:
+            context["report_data"]["mtr_path_quality"] = await build_mtr_report(
+                site_list, gte_ms, lte_ms, series_ids=devices or None)
+        except Exception as exc:
+            logger.error("R-12 MTR report fetch failed: %s", exc, exc_info=True)
+
     # ── Attach all charts ───────────────────────────────────────────
     context["charts"] = {
         k: base64.b64encode(v).decode() if isinstance(v, bytes) else v
@@ -2336,6 +2350,7 @@ def _report_title(report_type: str) -> str:
         "R-09": "Interface Bandwidth Usage Report",
         "R-10": "Device Availability Report",
         "R-11": "Network Device Interface Report",
+        "R-12": "Path Quality Report (MTR)",
     }
     return mapping.get(report_type, "NOD Report")
 

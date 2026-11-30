@@ -52,6 +52,7 @@ const REPORT_TYPES = [
   { id: "R-09", title: "Interface Bandwidth", desc: "WAN/MPLS per-interface throughput, avg In/Out, time-range table" },
   { id: "R-10", title: "Device Availability", desc: "Per-device SLA %, uptime, reboots, downtime & collector gaps per site" },
   { id: "R-11", title: "Network Device Interfaces", desc: "Per-device interface table: name, admin/oper status, description, link speed, current In/Out traffic" },
+  { id: "R-12", title: "Path Quality (MTR)", desc: "Per-path reachability, latency/loss, path changes, ISP steering, outages & hop hotspots" },
 ];
 
 const SITES = [
@@ -109,6 +110,15 @@ const SECTIONS: Record<string, { id: string; label: string }[]> = {
     { id: "device_table", label: "Device SLA Table" },
     { id: "collector_gaps", label: "Collector Gaps" },
   ],
+  "R-12": [
+    { id: "summary", label: "Executive Summary" },
+    { id: "stability", label: "Path Stability" },
+    { id: "steering", label: "SD-WAN Steering" },
+    { id: "outages", label: "Unreachable Periods" },
+    { id: "change_log", label: "Change Log" },
+    { id: "hotspots", label: "Hop Hotspots" },
+    { id: "charts", label: "Latency & Loss Charts" },
+  ],
 };
 
 const AVAIL_WINDOWS = [
@@ -135,6 +145,8 @@ const TIME_PRESETS = [
   { label: "12h", seconds: 43200 },
   { label: "24h", seconds: 86400 },
 ];
+// R-12 is reviewed weekly (plan §5): it adds a 7d preset and opens on it.
+const R12_PRESETS = [...TIME_PRESETS, { label: "7d", seconds: 604800 }];
 
 const TABLE_INTERVALS = [
   { label: "15m", value: "15m" },
@@ -223,6 +235,8 @@ export default function ReportsPage() {
   const [selectedSections, setSelectedSections] = useState<string[]>([]);
   // R-11: specific devices (source_ips); empty = all devices in the selected sites.
   const [selectedDevices, setSelectedDevices] = useState<string[]>([]);
+  // R-12: specific MTR paths (series ids); empty = every path probed from the selected sites.
+  const [selectedPaths, setSelectedPaths] = useState<string[]>([]);
 
   // Distribute state
   const [distChannels, setDistChannels] = useState<string[]>([]);
@@ -255,6 +269,14 @@ export default function ReportsPage() {
   const selectedSiteLabels = new Set(selectedSites.map((id) => siteLabelById[id]));
   const deviceChoices = (deviceData?.data || []).filter((d) => selectedSiteLabels.has(d.site));
 
+  // R-12 path picker: curated MTR paths probed from the selected sites.
+  const { data: mtrData } = useSWR<{ data: { series: { id: string; display_name: string; source_site: string; source_name: string; enabled: boolean }[] } }>(
+    token && reportType === "R-12" ? "/api/v1/mtr/series" : null,
+    apiFetch,
+  );
+  const pathChoices = (mtrData?.data?.series || []).filter((t) => t.enabled && selectedSites.includes(t.source_site));
+  const timePresets = reportType === "R-12" ? R12_PRESETS : TIME_PRESETS;
+
   // Active job status (poll every 2s while generating)
   const jobId = activeJobId || (listData?.data?.find((j) => j.status === "running")?.job_id ?? null);
   const { data: statusData } = useSWR<StatusResponse>(
@@ -281,7 +303,7 @@ export default function ReportsPage() {
       return { gte: new Date(customGte).getTime(), lte: new Date(customLte).getTime() };
     }
     const now = Date.now();
-    const preset = TIME_PRESETS.find((p) => p.label === timePreset) || TIME_PRESETS[0];
+    const preset = timePresets.find((p) => p.label === timePreset) || timePresets[0];
     return { gte: now - preset.seconds * 1000, lte: now };
   }
 
@@ -300,8 +322,8 @@ export default function ReportsPage() {
     const { gte, lte } = getTimeRange();
     const durationSec = (lte - gte) / 1000;
 
-    // FR-14: 24h warning
-    if (durationSec > 86400) {
+    // FR-14: 24h warning (not for R-12: aggregation-only, and meant to cover a week)
+    if (durationSec > 86400 && reportType !== "R-12") {
       setShowWarning(true);
       return;
     }
@@ -327,7 +349,8 @@ export default function ReportsPage() {
           table_interval:
             reportType === "R-09" ? tableInterval : reportType === "R-10" ? availWindow : undefined,
           sla_thresholds: reportType === "R-04" ? slaThresholds : undefined,
-          devices: reportType === "R-11" && selectedDevices.length > 0 ? selectedDevices : undefined,
+          devices: reportType === "R-11" && selectedDevices.length > 0 ? selectedDevices
+            : reportType === "R-12" && selectedPaths.length > 0 ? selectedPaths : undefined,
         }),
         },
       );
@@ -430,7 +453,11 @@ export default function ReportsPage() {
             {REPORT_TYPES.map((rt) => (
               <button
                 key={rt.id}
-                onClick={() => setReportType(rt.id)}
+                onClick={() => {
+                  setReportType(rt.id);
+                  if (rt.id === "R-12") { setTimePreset("7d"); setUseCustom(false); }
+                  else if (timePreset === "7d") setTimePreset("15m");
+                }}
                 className={cn(
                   "text-left p-3 rounded-md border transition-colors",
                   reportType === rt.id
@@ -523,6 +550,53 @@ export default function ReportsPage() {
         )}
 
 
+        {/* R-12: path scope — every path of the selected sites, or pick specific ones */}
+        {reportType === "R-12" && (
+          <div>
+            <label className="text-sm font-medium mb-2 block">
+              Paths{" "}
+              <span className="text-xs font-normal text-muted-foreground">
+                ({selectedPaths.length === 0 ? "all paths in the selected sites" : `${selectedPaths.length} selected`})
+              </span>
+            </label>
+            <div className="flex flex-wrap gap-2 max-h-40 overflow-auto rounded-md border border-border p-2">
+              <button
+                onClick={() => setSelectedPaths([])}
+                className={cn(
+                  "px-3 py-1.5 text-xs rounded-md border transition-colors",
+                  selectedPaths.length === 0 ? "border-primary bg-primary/5 text-foreground" : "border-border text-muted-foreground hover:bg-muted"
+                )}
+              >
+                All paths
+              </button>
+              {pathChoices.map((t) => (
+                <label
+                  key={t.id}
+                  className={cn(
+                    "flex items-center gap-1.5 px-3 py-1.5 rounded-md border text-xs cursor-pointer transition-colors",
+                    selectedPaths.includes(t.id) ? "border-primary bg-primary/5 text-foreground" : "border-border text-muted-foreground hover:bg-muted"
+                  )}
+                >
+                  <input
+                    type="checkbox"
+                    checked={selectedPaths.includes(t.id)}
+                    onChange={() =>
+                      setSelectedPaths((prev) =>
+                        prev.includes(t.id) ? prev.filter((x) => x !== t.id) : [...prev, t.id]
+                      )
+                    }
+                    className="h-3.5 w-3.5 rounded border-border"
+                  />
+                  {t.display_name} <span className="text-muted-foreground">· {t.source_name}</span>
+                </label>
+              ))}
+              {pathChoices.length === 0 && (
+                <span className="text-xs text-muted-foreground px-1 py-1.5">No MTR paths in the selected sites.</span>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* Format */}
         <div>
           <label className="text-sm font-medium mb-2 block">Output Format</label>
@@ -569,7 +643,7 @@ export default function ReportsPage() {
             </button>
             {!useCustom ? (
               <div className="flex gap-1 bg-muted rounded-md p-1">
-                {TIME_PRESETS.map((p) => (
+                {timePresets.map((p) => (
                   <button
                     key={p.label}
                     onClick={() => setTimePreset(p.label)}

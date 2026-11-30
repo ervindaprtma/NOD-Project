@@ -1853,6 +1853,208 @@ body {
 
 
 {## ════════════════════════════════════════════════════════════════════════
+    SECTION: R-12 — PATH QUALITY (MTR)
+    Expects report_data.mtr_path_quality:
+      .summary, .paths[] (quality / stability / steering / outages[] / chart),
+      .changes[], .hotspots_target[], .hotspots_middle[]
+    Sub-sections follow active_sections (summary, stability, steering, outages, change_log,
+    hotspots, charts); none picked = all.
+  ════════════════════════════════════════════════════════════════════════ #}
+{% macro _pct(v) %}{% if v is not none %}{{ '%.2f' | format(v) }}%{% else %}—{% endif %}{% endmacro %}
+{% macro _ms(v) %}{% if v is not none %}{{ '%.2f' | format(v) }} ms{% else %}—{% endif %}{% endmacro %}
+
+{% macro section_mtr_path_quality(data) %}
+{% set on = active_sections or ['summary', 'stability', 'steering', 'outages', 'change_log', 'hotspots', 'charts'] %}
+{% if data.paths %}
+{% set s = data.summary %}
+<h2 class="section-title" style="margin-bottom:16px;">Path Quality (MTR) <span class="timeframe-badge">{{ time_range }}</span></h2>
+<div class="kpi-grid">
+    {{ kpi_card('Paths', s.paths, 'info', 'curated MTR paths') }}
+    {{ kpi_card('Avg reachability', _pct(s.avg_reachability_pct), 'success' if (s.avg_reachability_pct or 0) >= 99 else 'warning', 'runs reaching the target') }}
+    {{ kpi_card('Path changes', s.changes, 'warning' if s.changes else 'success', 'confirmed, ECMP ignored') }}
+    {{ kpi_card('Outages', s.outages, 'danger' if s.outages else 'success', ('%d flapping period(s)' | format(s.flapping)) if s.flapping else 'unreachable periods') }}
+</div>
+
+{% if 'summary' in on %}
+<h3 style="margin:12px 0 8px 0;font-size:11pt;">Executive Summary</h3>
+<div class="table-card" style="margin-bottom:16px;">
+    <table>
+        <thead><tr>
+            <th>Path</th><th>Source → Target</th><th>Probe</th>
+            <th class="num-col">Runs</th><th class="num-col">Reachability</th>
+            <th class="num-col">Avg latency</th><th class="num-col">p95 latency</th><th class="num-col">Avg loss</th>
+        </tr></thead>
+        <tbody>
+        {% for p in data.paths %}
+            <tr>
+                <td><strong>{{ p.name }}</strong>{% if p.group %}<br><span style="font-size:7.5pt;color:hsl(var(--muted-foreground));">{{ p.group }}</span>{% endif %}</td>
+                <td>{{ p.source }} → {{ p.target }}</td>
+                <td>{{ p.probe }}</td>
+                <td class="num-col">{{ p.samples }}</td>
+                <td class="num-col">{{ _pct(p.reachability_pct) }}</td>
+                <td class="num-col">{{ _ms(p.avg_ms) }}</td>
+                <td class="num-col">{{ _ms(p.p95_ms) }}</td>
+                <td class="num-col">{{ _pct(p.loss_pct) }}</td>
+            </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% endif %}
+
+{% if 'stability' in on %}
+<h3 style="margin:12px 0 8px 0;font-size:11pt;">Path Stability</h3>
+<div class="table-card" style="margin-bottom:16px;">
+    <table>
+        <thead><tr>
+            <th>Path</th><th class="num-col">Path variants</th><th class="num-col">Confirmed changes</th>
+            <th class="num-col">AS-path changes</th><th class="num-col">Flapping periods</th><th class="num-col">Flapping time</th>
+        </tr></thead>
+        <tbody>
+        {% for p in data.paths %}
+            <tr>
+                <td><strong>{{ p.name }}</strong></td>
+                <td class="num-col">{{ p.variants }}</td>
+                <td class="num-col">{{ p.changes }}</td>
+                <td class="num-col">{{ p.as_changes }}</td>
+                <td class="num-col">{{ p.flap_periods }}</td>
+                <td class="num-col">{{ p.flap_time }}</td>
+            </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    <p style="padding:8px 12px;margin:0;font-size:8pt;font-style:italic;color:hsl(var(--muted-foreground));">
+        Path variants = distinct raw path hashes (includes ECMP members and DNS-rotated target IPs). Confirmed changes = a new route held for 5 consecutive runs.
+    </p>
+</div>
+{% endif %}
+
+{% if 'steering' in on %}
+<h3 style="margin:12px 0 8px 0;font-size:11pt;">SD-WAN Steering</h3>
+<div class="table-card" style="margin-bottom:16px;">
+    <table>
+        <thead><tr>
+            <th>Path</th><th>Expected ISP</th><th class="num-col">On expected ISP</th>
+            <th class="num-col">Runs via other ISP</th><th class="num-col">Uplink changes</th>
+            <th class="num-col">Egress filtered</th><th>Uplinks seen (runs)</th>
+        </tr></thead>
+        <tbody>
+        {% for p in data.paths %}
+            <tr>
+                <td><strong>{{ p.name }}</strong></td>
+                <td>{{ p.expect_isp or '—' }}</td>
+                <td class="num-col">{{ _pct(p.expected_pct) }}</td>
+                <td class="num-col">{{ p.other_runs if p.other_runs is not none else '—' }}</td>
+                <td class="num-col">{{ p.uplink_changes }}</td>
+                <td class="num-col">{{ p.egress_filtered }}</td>
+                <td>{{ p.uplinks }}</td>
+            </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    <p style="padding:8px 12px;margin:0;font-size:8pt;font-style:italic;color:hsl(var(--muted-foreground));">
+        Egress filtered = runs that reached the target but whose ISP handoff hop did not answer (informational).
+    </p>
+</div>
+{% endif %}
+
+{% if 'outages' in on %}
+<h3 style="margin:12px 0 8px 0;font-size:11pt;">Unreachable Periods</h3>
+{% set ns = namespace(any=false) %}
+{% for p in data.paths %}{% if p.outages %}{% set ns.any = true %}{% endif %}{% endfor %}
+{% if ns.any %}
+<div class="table-card" style="margin-bottom:16px;">
+    <table>
+        <thead><tr><th>Path</th><th>Start</th><th>End</th><th class="num-col">Duration</th><th class="num-col">Runs</th><th>Breaks after</th></tr></thead>
+        <tbody>
+        {% for p in data.paths %}{% for o in p.outages %}
+            <tr>
+                <td><strong>{{ p.name }}</strong></td><td>{{ o.start }}</td><td>{{ o.end }}</td>
+                <td class="num-col">{{ o.duration }}</td><td class="num-col">{{ o.runs }}</td><td>{{ o.break_point }}</td>
+            </tr>
+        {% endfor %}{% endfor %}
+        </tbody>
+    </table>
+</div>
+{% else %}
+<div class="card"><p class="no-data">No unreachable periods (2+ consecutive failed runs) in the selected range.</p></div>
+{% endif %}
+<p style="font-size:8pt;font-style:italic;color:hsl(var(--muted-foreground));margin-bottom:12px;">
+    Isolated failed runs (single run, not an outage):
+    {% for p in data.paths %}{{ p.name }} {{ p.isolated_failures }}{% if not loop.last %} · {% endif %}{% endfor %}
+</p>
+{% endif %}
+
+{% if 'change_log' in on %}
+<h3 style="margin:12px 0 8px 0;font-size:11pt;">Change Log</h3>
+{% if data.changes %}
+<div class="table-card" style="margin-bottom:16px;">
+    <table>
+        <thead><tr><th>Confirmed</th><th>Path</th><th>From → To</th><th class="num-col">Diverge hop</th><th>AS change</th><th>Uplink change</th><th>Lasted</th></tr></thead>
+        <tbody>
+        {% for c in data.changes %}
+            <tr>
+                <td>{{ c.time }}</td><td><strong>{{ c.path }}</strong></td>
+                <td style="font-size:7.5pt;">{{ c.from_path }}<br>→ {{ c.to_path }}</td>
+                <td class="num-col">{{ c.diverge_hop }}</td><td>{{ c.as_change }}</td><td>{{ c.uplink_change }}</td><td>{{ c.lasted }}</td>
+            </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% else %}
+<div class="card"><p class="no-data">No confirmed path changes in the selected range.</p></div>
+{% endif %}
+{% endif %}
+
+{% if 'hotspots' in on %}
+<h3 style="margin:12px 0 8px 0;font-size:11pt;">Hop Hotspots</h3>
+{% for title, rows, note in [
+    ('Target hops with loss (real end-to-end loss)', data.hotspots_target, ''),
+    ('Middle hops with loss (informational)', data.hotspots_middle, 'Loss on a middle hop that does not carry on to the target is usually the router rate-limiting its own replies, not packet loss on the path.'),
+] %}
+<div class="table-card" style="margin-bottom:12px;">
+    <h3 style="padding:8px 12px;margin:0;font-size:9pt;border-bottom:1px solid hsl(var(--border));">{{ title }}</h3>
+    {% if rows %}
+    <table>
+        <thead><tr><th>Hop IP</th><th>ASN / Org</th><th>Network</th><th class="num-col">Runs with loss</th><th class="num-col">Avg loss</th><th class="num-col">Worst loss</th><th>Paths</th></tr></thead>
+        <tbody>
+        {% for h in rows %}
+            <tr>
+                <td><strong>{{ h.ip }}</strong>{% if h.hostname %}<br><span style="font-size:7.5pt;">{{ h.hostname }}</span>{% endif %}</td>
+                <td>{{ h.asn or '—' }}{% if h.as_org %} · {{ h.as_org }}{% endif %}</td>
+                <td>{{ h.net or '—' }}</td>
+                <td class="num-col">{{ h.runs }}</td><td class="num-col">{{ _pct(h.avg_loss) }}</td><td class="num-col">{{ _pct(h.worst_loss) }}</td>
+                <td style="font-size:7.5pt;">{{ h.paths | join(', ') }}</td>
+            </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    {% else %}<p class="no-data" style="padding:8px 12px;">None.</p>{% endif %}
+    {% if note %}<p style="padding:8px 12px;margin:0;font-size:8pt;font-style:italic;color:hsl(var(--muted-foreground));">{{ note }}</p>{% endif %}
+</div>
+{% endfor %}
+{% endif %}
+
+{% if 'charts' in on %}
+<h3 style="margin:12px 0 8px 0;font-size:11pt;">E2E Latency &amp; Loss</h3>
+{% for p in data.paths %}
+<div class="chart-card" style="margin-bottom:10px;">
+    <h3>{{ p.name }} <span style="font-weight:normal;color:hsl(var(--muted-foreground));">· {{ p.source }} → {{ p.target }} ({{ p.probe }})</span></h3>
+    {{ chart_img(p.chart, p.name) }}
+</div>
+{% endfor %}
+<p style="font-size:8pt;font-style:italic;color:hsl(var(--muted-foreground));">Dashed lines mark confirmed path changes.</p>
+{% endif %}
+{% else %}
+<div class="card">
+    <p class="no-data">No curated MTR paths for the selected site(s). Add paths on the MTR Monitor page.</p>
+</div>
+{% endif %}
+{% endmacro %}
+
+
+{## ════════════════════════════════════════════════════════════════════════
     SECTION: R-08 — ALL-IN-ONE
     Renders all sections in logical order:
     R-07 (Exec Summary) → R-01 (Traffic Overview) → R-02 (Resources) → R-03 (VPN) → R-04 (SD-WAN) → R-05 (Inbound) → R-06 (Internal)
@@ -1947,6 +2149,11 @@ body {
 
     {% if report_type == 'R-11' %}
         {{ section_device_interfaces(report_data.device_interfaces | default({})) }}
+    {% endif %}
+
+    {# R-12: Path Quality (MTR) #}
+    {% if report_type == 'R-12' %}
+        {{ section_mtr_path_quality(report_data.mtr_path_quality | default({})) }}
     {% endif %}
 
 {% else %}
