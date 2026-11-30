@@ -98,6 +98,17 @@ export function InterfaceCharts({
             index="time"
             categories={categories}
             valueFormatter={(v) => `${v.toFixed(2)} ${unit}`}
+            // Util % is a percentage of link speed, not Mbps: own axis (0–100 %, wider only if
+            // a sample goes over) and its own unit in the tooltip.
+            rightAxis={
+              categories.includes("Util %")
+                ? {
+                    categories: ["Util %"],
+                    valueFormatter: (v) => `${v.toFixed(2)} %`,
+                    domain: [0, (dataMax: number) => Math.max(100, Math.ceil(dataMax))],
+                  }
+                : undefined
+            }
             showLegend
             className="h-full"
             bucketMs={bucketMs}
