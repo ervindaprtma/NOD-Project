@@ -13,12 +13,13 @@ type Filter = "all" | "unreached" | "loss" | "isp";
 
 // Run history (plan §2.1): one row per run, newest first, 50 per page via search_after.
 // Row expand → that run's hop table ("what did the path look like at 03:20").
-export function RunHistory({ seriesId, gteMs, lteMs, variantColor, events }: {
+export function RunHistory({ seriesId, gteMs, lteMs, variantColor, events, pathHash }: {
   seriesId: string;
   gteMs: number;
   lteMs: number;
   variantColor: (hash: string | null) => string;
   events: MtrEvent[];
+  pathHash: string | null;   // focused path variant: only its runs
 }) {
   // "Changed" column: the run where a confirmed change was first seen / confirmed.
   const eventOf = new Map<string, string>();
@@ -40,6 +41,7 @@ export function RunHistory({ seriesId, gteMs, lteMs, variantColor, events }: {
     try {
       const qs = new URLSearchParams({ gte_ms: String(gteMs), lte_ms: String(lteMs) });
       if (cursor) { qs.set("after_ts", String(cursor[0])); qs.set("after_id", cursor[1]); }
+      if (pathHash) qs.set("path_hash", pathHash);
       const res = await apiFetch<Envelope<MtrRunsPage>>(`/api/v1/mtr/series/${seriesId}/runs?${qs}`);
       setRuns((prev) => (cursor ? [...prev, ...res.data.runs] : res.data.runs));
       setNext(res.data.next);
@@ -55,7 +57,7 @@ export function RunHistory({ seriesId, gteMs, lteMs, variantColor, events }: {
     setOpen(null);
     load(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [seriesId, gteMs, lteMs]);
+  }, [seriesId, gteMs, lteMs, pathHash]);
 
   async function toggle(run: MtrRun) {
     if (open === run.run_id) { setOpen(null); return; }
@@ -80,7 +82,7 @@ export function RunHistory({ seriesId, gteMs, lteMs, variantColor, events }: {
   return (
     <div className="bg-card border rounded-lg p-4">
       <div className="flex flex-wrap items-center gap-2 mb-3">
-        <h3 className="text-sm font-semibold">Run history</h3>
+        <h3 className="text-sm font-semibold">Run history{pathHash ? <span className="font-normal text-muted-foreground"> · variant <span className="font-mono">{pathHash}</span></span> : null}</h3>
         <span className="text-[11px] text-muted-foreground">one row per run · click a row for its hops</span>
         <div className="ml-auto inline-flex rounded-md border border-border overflow-hidden text-xs">
           {([["all", "All"], ["unreached", "Unreached"], ["loss", "With loss"], ["isp", "Other ISP"]] as const).map(([k, l]) => (

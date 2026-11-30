@@ -144,23 +144,36 @@ def hops_body(run_ids: list[str], gte_ms: int, lte_ms: int) -> dict:
     }
 
 
-def detail_body(source_name: str, label: str, gte_ms: int, lte_ms: int, bucket_s: int) -> dict:
-    """Detail tiles + E2E charts + path variants + latest run, in one query."""
+def detail_body(source_name: str, label: str, gte_ms: int, lte_ms: int, bucket_s: int,
+                path_hash: Optional[str] = None) -> dict:
+    """Detail tiles + E2E charts + path variants + latest run, in one query.
+
+    With `path_hash` the tiles, charts and latest run cover only that path variant (a filter
+    aggregation); the variants list always covers every run so the user can switch variant."""
+    selected = {
+        **_quality_aggs(),
+        "over_time": {
+            "date_histogram": {
+                "field": "@timestamp",
+                "fixed_interval": f"{bucket_s}s",
+                "min_doc_count": 0,
+                "extended_bounds": {"min": gte_ms, "max": lte_ms},
+            },
+            "aggs": _quality_aggs(),
+        },
+        "latest": {"top_hits": {
+            "size": 1,
+            "sort": [{"@timestamp": {"order": "desc"}}],
+            "_source": {"includes": _RUN_FIELDS},
+        }},
+    }
     return {
         "size": 0,
         "track_total_hits": True,
         "query": _query("run", gte_ms, lte_ms, *_series_filter(source_name, label)),
         "aggs": {
-            **_quality_aggs(),
-            "over_time": {
-                "date_histogram": {
-                    "field": "@timestamp",
-                    "fixed_interval": f"{bucket_s}s",
-                    "min_doc_count": 0,
-                    "extended_bounds": {"min": gte_ms, "max": lte_ms},
-                },
-                "aggs": _quality_aggs(),
-            },
+            **(selected if not path_hash else
+               {"sel": {"filter": {"term": {"run.path_hash": path_hash}}, "aggs": selected}}),
             "variants": {
                 "terms": {"field": "run.path_hash", "size": 20},
                 "aggs": {
@@ -175,21 +188,30 @@ def detail_body(source_name: str, label: str, gte_ms: int, lte_ms: int, bucket_s
                     }},
                 },
             },
-            "latest": {"top_hits": {
-                "size": 1,
-                "sort": [{"@timestamp": {"order": "desc"}}],
-                "_source": {"includes": _RUN_FIELDS},
-            }},
         },
     }
 
 
-def hop_latency_body(source_name: str, label: str, gte_ms: int, lte_ms: int, bucket_s: int) -> dict:
-    """Per-hop latency over time for the 6 hops whose latency moves most (plan §1.3)."""
+def variant_run_ids_body(source_name: str, label: str, gte_ms: int, lte_ms: int, path_hash: str) -> dict:
+    """run_ids of one path variant (hop docs carry run_id, not path_hash), newest first."""
+    return {
+        "size": _MAX_HITS,
+        "query": _query("run", gte_ms, lte_ms, *_series_filter(source_name, label),
+                        {"term": {"run.path_hash": path_hash}}),
+        "sort": [{"@timestamp": {"order": "desc"}}],
+        "_source": {"includes": ["run_id"]},
+    }
+
+
+def hop_latency_body(source_name: str, label: str, gte_ms: int, lte_ms: int, bucket_s: int,
+                     run_ids: Optional[list[str]] = None) -> dict:
+    """Per-hop latency over time for the 6 hops whose latency moves most (plan §1.3).
+    `run_ids` limits it to the runs of one path variant."""
+    extra = [{"terms": {"run_id": run_ids}}] if run_ids is not None else []
     return {
         "size": 0,
         "query": _query("hop", gte_ms, lte_ms, *_series_filter(source_name, label),
-                        {"term": {"hop.responded": True}}),
+                        {"term": {"hop.responded": True}}, *extra),
         "aggs": {"hop": {
             "terms": {"field": "hop.number", "size": 6, "order": {"spread.std_deviation": "desc"}},
             "aggs": {
@@ -209,10 +231,11 @@ def hop_latency_body(source_name: str, label: str, gte_ms: int, lte_ms: int, buc
 
 
 def runs_body(source_name: str, label: str, gte_ms: int, lte_ms: int,
-              search_after: Optional[list] = None) -> dict:
+              search_after: Optional[list] = None, path_hash: Optional[str] = None) -> dict:
+    extra = [{"term": {"run.path_hash": path_hash}}] if path_hash else []
     body: dict[str, Any] = {
         "size": RUNS_PAGE,
-        "query": _query("run", gte_ms, lte_ms, *_series_filter(source_name, label)),
+        "query": _query("run", gte_ms, lte_ms, *_series_filter(source_name, label), *extra),
         "sort": [{"@timestamp": {"order": "desc"}}, {"run_id": {"order": "asc"}}],
         "_source": {"includes": _RUN_FIELDS},
     }
@@ -511,19 +534,28 @@ async def mtr_live(pairs_by_cluster: dict[str, list[tuple[str, str]]], gte_ms: i
     return out
 
 
-async def mtr_detail(cluster: str, source_name: str, label: str, gte_ms: int, lte_ms: int) -> dict:
+async def mtr_detail(cluster: str, source_name: str, label: str, gte_ms: int, lte_ms: int,
+                     path_hash: Optional[str] = None) -> dict:
     bucket_s = bucket_seconds(gte_ms, lte_ms)
     client = CLUSTERS[cluster]()
-    resp, hop_resp = await asyncio.gather(
-        safe_search(client, INDEX_PATTERN, detail_body(source_name, label, gte_ms, lte_ms, bucket_s)),
-        safe_search(client, INDEX_PATTERN, hop_latency_body(source_name, label, gte_ms, lte_ms, bucket_s)),
-    )
-    aggs = resp.get("aggregations", {}) or {}
+    detail_q = safe_search(client, INDEX_PATTERN, detail_body(source_name, label, gte_ms, lte_ms, bucket_s, path_hash))
+    if path_hash:
+        resp, ids_resp = await asyncio.gather(detail_q, safe_search(
+            client, INDEX_PATTERN, variant_run_ids_body(source_name, label, gte_ms, lte_ms, path_hash)))
+        run_ids = [h.get("_source", {}).get("run_id") for h in ids_resp.get("hits", {}).get("hits", [])]
+        hop_resp = await safe_search(client, INDEX_PATTERN,
+                                     hop_latency_body(source_name, label, gte_ms, lte_ms, bucket_s, run_ids or ["-"]))
+    else:
+        resp, hop_resp = await asyncio.gather(detail_q, safe_search(
+            client, INDEX_PATTERN, hop_latency_body(source_name, label, gte_ms, lte_ms, bucket_s)))
+    root = resp.get("aggregations", {}) or {}
     total = resp.get("hits", {}).get("total", {}).get("value", 0)
+    aggs = root.get("sel", {}) if path_hash else root
+    selected_total = int(aggs.get("doc_count", 0)) if path_hash else total
     buckets = drop_partial_tail(aggs.get("over_time", {}).get("buckets", []), bucket_s, lte_ms)
     points = [{"ts_ms": int(b["key"]), **parse_quality(b)} for b in buckets]
     variants = []
-    for b in aggs.get("variants", {}).get("buckets", []):
+    for b in root.get("variants", {}).get("buckets", []):
         sample = (_hit_sources(b.get("sample")) or [{}])[0].get("run") or {}
         variants.append({
             "path_hash": b["key"], "runs": int(b["doc_count"]),
@@ -547,7 +579,7 @@ async def mtr_detail(cluster: str, source_name: str, label: str, gte_ms: int, lt
         analysis = analyze_run(hops.get(latest["run_id"], []), latest["reached"])
     return {
         "bucket_seconds": bucket_s,
-        "stats": parse_quality(aggs, samples=total),
+        "stats": parse_quality(aggs, samples=selected_total),
         "points": points,
         "variants": variants,
         "hop_series": hop_series,
@@ -585,9 +617,9 @@ async def tracker_runs(cluster: str, pairs: list[tuple[str, str]], gte_ms: int, 
 
 
 async def mtr_runs(cluster: str, source_name: str, label: str, gte_ms: int, lte_ms: int,
-                   search_after: Optional[list] = None) -> dict:
+                   search_after: Optional[list] = None, path_hash: Optional[str] = None) -> dict:
     resp = await safe_search(CLUSTERS[cluster](), INDEX_PATTERN,
-                             runs_body(source_name, label, gte_ms, lte_ms, search_after), use_cache=False)
+                             runs_body(source_name, label, gte_ms, lte_ms, search_after, path_hash), use_cache=False)
     hits = resp.get("hits", {}).get("hits", [])
     return {
         "runs": [parse_run(h.get("_source", {})) for h in hits],

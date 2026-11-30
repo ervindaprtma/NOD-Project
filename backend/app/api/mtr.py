@@ -27,6 +27,7 @@ from app.db.models import MtrPathEvent, MtrSeries, User
 from app.db.session import AsyncSessionLocal, get_db
 from app.opensearch import mtr as mtr_qb
 from app.opensearch.query import track_degradation
+from app.services.mtr_path_tracker import same_route
 from app.schemas.common import APIResponse
 
 router = APIRouter(prefix="/api/v1/mtr", tags=["MTR Monitor"])
@@ -34,6 +35,7 @@ router = APIRouter(prefix="/api/v1/mtr", tags=["MTR Monitor"])
 Cluster = Literal["dc", "drc"]
 
 _MAX_RANGE_MS = 60 * 86_400_000  # mtr-network-* is kept 60 days by the collector's ISM (plan §9 #9)
+_HASH = r"^[0-9a-f]{6,64}$"     # run.path_hash
 _RECENT_CHANGE_MS = 15 * 60_000  # "path changed" status: a change confirmed in the last 15 min (§1.2)
 
 
@@ -169,6 +171,7 @@ class MtrVariant(BaseModel):
     as_path: Optional[str] = None
     hop_count: Optional[int] = None
     isp: Optional[str] = None
+    same_route: bool = False   # tracker: same as the current route (differs only by ECMP / target IP)
 
 
 class MtrHopPoint(BaseModel):
@@ -361,18 +364,23 @@ async def series_detail(
     series_id: str,
     gte_ms: Optional[int] = Query(None),
     lte_ms: Optional[int] = Query(None),
+    path_hash: Optional[str] = Query(None, pattern=_HASH, description="limit tiles / charts / latest run to one variant"),
     current_user=Depends(get_current_user),
 ):
     """Detail tiles, charts, path variants and the latest run in range. Defaults to 1 hour."""
     t0 = time.monotonic()
     degraded = track_degradation()
-    cluster, source, label = await _identity(series_id)
+    async with AsyncSessionLocal() as db:
+        t = await _get_series(db, series_id)
+        cluster, source, label, tracker = t.cluster, t.source_name, t.label, t.tracker_state
     gte_ms, lte_ms = _range(gte_ms, lte_ms)
     data, err = await safe_query(mtr_qb.mtr_detail, "mtr_detail", cluster=cluster, source_name=source,
-                                 label=label, gte_ms=gte_ms, lte_ms=lte_ms)
+                                 label=label, gte_ms=gte_ms, lte_ms=lte_ms, path_hash=path_hash)
     meta = build_meta(int((time.monotonic() - t0) * 1000), degraded, err)
     data = data or {"bucket_seconds": mtr_qb.bucket_seconds(gte_ms, lte_ms), "stats": {}, "points": [],
                     "variants": [], "hop_series": [], "latest": None, "analysis": None}
+    for v in data["variants"]:
+        v["same_route"] = same_route(tracker, v.get("path"))
     g, l_ = datetime.fromtimestamp(gte_ms / 1000, timezone.utc), datetime.fromtimestamp(lte_ms / 1000, timezone.utc)
     async with AsyncSessionLocal() as db:
         events = (await db.execute(
@@ -407,6 +415,7 @@ async def series_runs(
     lte_ms: Optional[int] = Query(None),
     after_ts: Optional[int] = Query(None, description="search_after cursor: sort value 1"),
     after_id: Optional[str] = Query(None, description="search_after cursor: sort value 2"),
+    path_hash: Optional[str] = Query(None, pattern=_HASH, description="only runs of one path variant"),
     current_user=Depends(get_current_user),
 ):
     """Run history, newest first, 50 per page (search_after, plan §2.1)."""
@@ -416,7 +425,8 @@ async def series_runs(
     gte_ms, lte_ms = _range(gte_ms, lte_ms)
     cursor = [after_ts, after_id] if after_ts is not None and after_id is not None else None
     data, err = await safe_query(mtr_qb.mtr_runs, "mtr_runs", cluster=cluster, source_name=source,
-                                 label=label, gte_ms=gte_ms, lte_ms=lte_ms, search_after=cursor)
+                                 label=label, gte_ms=gte_ms, lte_ms=lte_ms, search_after=cursor,
+                                 path_hash=path_hash)
     meta = build_meta(int((time.monotonic() - t0) * 1000), degraded, err)
     data = data or {"runs": [], "next": None}
     return APIResponse.ok(data=MtrRunsPage(runs=[MtrRun(**r) for r in data["runs"]], next=data["next"]),

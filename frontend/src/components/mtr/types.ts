@@ -127,6 +127,7 @@ export interface MtrVariant {
   as_path: string | null;
   hop_count: number | null;
   isp: string | null;
+  same_route: boolean;   // tracker: same as the current route (only ECMP / target IP differ)
 }
 
 export interface MtrEvent {

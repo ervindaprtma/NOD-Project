@@ -96,6 +96,16 @@ def _diff(a: list[str], b: list[str]) -> list[int]:
     return out
 
 
+def same_route(state: Optional[dict], path_str: Optional[str]) -> bool:
+    """True when a path (run.path_str) matches the tracker's current route — it differs only by
+    ECMP members, silent hops or the target IP. Used to label path variants in the UI."""
+    cur = (state or {}).get("cur")
+    if not cur or not path_str:
+        return False
+    tok = tokens(path_str.split(" > "), True)
+    return tok is not None and _deviations(tok, cur["hops"]) == []
+
+
 def _ms(ts_ms: int) -> datetime:
     return datetime.fromtimestamp(ts_ms / 1000, tz=timezone.utc)
 

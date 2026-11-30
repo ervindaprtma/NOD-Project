@@ -8,7 +8,7 @@ import { TIME_PRESETS, formatBucketLabelWIB, formatDateTime } from "@/lib/consta
 import TimeRangePicker, { type CustomTimeRange } from "@/components/panels/TimeRangePicker";
 import type { Envelope } from "@/components/network-devices/types";
 import { PingChart } from "@/components/ping/PingTargetDetail";
-import type { MtrDetail, MtrSeries } from "./types";
+import type { MtrDetail, MtrSeries, MtrVariant } from "./types";
 import { NOTE_TONE, STATUS_STYLE, fmtMs, fmtPct, probeLabel, statusNote } from "./types";
 import { HopChain } from "./HopChain";
 import { HopTable } from "./HopTable";
@@ -38,6 +38,14 @@ function writeRangeToUrl(preset: string, gte: number, lte: number) {
 }
 
 const rangeLabel = (g: number, l: number) => `${formatDateTime(g)} — ${formatDateTime(l)}`;
+const VARIANT_PAD_MS = 5 * 60_000;  // margin around a variant's active window
+
+function writeVariantToUrl(hash: string | null) {
+  const p = new URLSearchParams(window.location.search);
+  if (hash) p.set("variant", hash);
+  else p.delete("variant");
+  window.history.replaceState(null, "", `${window.location.pathname}?${p.toString()}`);
+}
 
 // Detail view (plan §1.3): Ping Monitor header + time controls, stat tiles, current path
 // (hop map + hop table), E2E and per-hop charts, path variants, run history.
@@ -62,6 +70,10 @@ export function MtrSeriesDetail({
   const [isZoomed, setIsZoomed] = useState(false);
   const [selectedHop, setSelectedHop] = useState<number | null>(null);
   const preZoom = useRef<{ preset: string; gteMs: number; lteMs: number; customLabel: string | null } | null>(null);
+  // Path-variant focus: everything below follows one path_hash; the range jumps to when it was
+  // active, and "All paths" restores the range from before.
+  const [variant, setVariant] = useState<string | null>(null);
+  const preVariant = useRef<{ preset: string; gteMs: number; lteMs: number; customLabel: string | null } | null>(null);
 
   useEffect(() => {
     const p = new URLSearchParams(window.location.search);
@@ -76,6 +88,8 @@ export function MtrSeriesDetail({
     } else if (r && TIME_PRESETS.some((x) => x.label === r)) {
       setPreset(r);
     }
+    const v = p.get("variant");
+    if (v && /^[0-9a-f]{6,64}$/.test(v)) setVariant(v);
   }, []);
 
   // A preset slides to "now" on every refresh tick; a custom / zoomed range stays fixed.
@@ -130,8 +144,33 @@ export function MtrSeriesDetail({
     writeRangeToUrl(s.preset, s.gteMs, s.lteMs);
   }
 
+  function selectVariant(v: MtrVariant) {
+    if (variant === v.path_hash) { clearVariant(); return; }
+    if (!variant) preVariant.current = { preset, gteMs, lteMs, customLabel };
+    setVariant(v.path_hash);
+    writeVariantToUrl(v.path_hash);
+    setIsZoomed(false);
+    setSelectedHop(null);
+    applyCustom({ gte_ms: v.first_seen_ms - VARIANT_PAD_MS, lte_ms: Math.min(Date.now(), v.last_seen_ms + VARIANT_PAD_MS) });
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  function clearVariant() {
+    const s = preVariant.current;
+    setVariant(null);
+    writeVariantToUrl(null);
+    setSelectedHop(null);
+    preVariant.current = null;
+    if (!s) return;
+    setPreset(s.preset);
+    setGteMs(s.gteMs);
+    setLteMs(s.lteMs);
+    setCustomLabel(s.customLabel);
+    writeRangeToUrl(s.preset, s.gteMs, s.lteMs);
+  }
+
   const { data, isLoading } = useSWR<Envelope<MtrDetail>>(
-    `/api/v1/mtr/series/${series.id}/detail?gte_ms=${gteMs}&lte_ms=${lteMs}`,
+    `/api/v1/mtr/series/${series.id}/detail?gte_ms=${gteMs}&lte_ms=${lteMs}${variant ? `&path_hash=${variant}` : ""}`,
     swrFetcher,
     { keepPreviousData: true },
   );
@@ -226,6 +265,11 @@ export function MtrSeriesDetail({
         <span>{series.changes_24h} path change{series.changes_24h === 1 ? "" : "s"} in 24 h</span>
       </div>
 
+      {variant ? (
+        <VariantBanner hash={variant} meta={d?.variants.find((v) => v.path_hash === variant)} color={variantColor(variant)}
+          onClear={clearVariant} />
+      ) : null}
+
       {/* Stat tiles — OverviewCards.Kpi markup */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
         <Kpi label="Reachability" value={d?.stats.reachability_pct != null ? `${d.stats.reachability_pct.toFixed(2)}%` : "—"}
@@ -235,13 +279,13 @@ export function MtrSeriesDetail({
         <Kpi label="Distinct paths" value={d ? String(d.variants.length) : "—"} hint="path_hash in range" />
       </div>
 
-      {/* Current path — latest run in range */}
+      {/* Current path — latest run in range (of the focused variant, when one is picked) */}
       <div className="bg-card border rounded-lg p-4 mb-4">
         <div className="flex flex-wrap items-center gap-2 mb-3">
-          <h3 className="text-sm font-semibold">Current path</h3>
+          <h3 className="text-sm font-semibold">{variant ? "Variant path" : "Current path"}</h3>
           {run ? (
             <span className="text-[11px] text-muted-foreground">
-              latest run in range · {formatDateTime(run.ts, { seconds: true, timeZone: "Asia/Jakarta" })} WIB ·{" "}
+              {variant ? "latest run of this variant in range" : "latest run in range"} · {formatDateTime(run.ts, { seconds: true, timeZone: "Asia/Jakarta" })} WIB ·{" "}
               <span className="font-mono">{run.run_id}</span> · path <span className="font-mono">{run.path_hash}</span>
             </span>
           ) : null}
@@ -255,19 +299,21 @@ export function MtrSeriesDetail({
             <HopTable hops={d.analysis.hops} selected={selectedHop} onSelect={setSelectedHop} />
           </div>
         ) : (
-          <p className="text-xs text-muted-foreground py-6 text-center">No run in this range.</p>
+          <p className="text-xs text-muted-foreground py-6 text-center">
+            {variant ? "This path variant has no run in this range." : "No run in this range."}
+          </p>
         )}
       </div>
 
       <div className="space-y-4 mb-4">
         <PingChart title="End-to-end latency (ms)" loading={loading} data={chartData} bucketMs={bucketMs}
-          categories={["Avg latency", "Worst latency"]} colors={["#3b82f6", "#f97316"]} unit="ms" onRangeSelect={applyZoom} markers={markers} />
+          categories={["Avg latency", "Worst latency"]} colors={["#3b82f6", "#f97316"]} unit="ms" onRangeSelect={applyZoom} markers={markers} connectNulls={!!variant} />
         <PingChart title="End-to-end loss (%)" loading={loading} data={chartData} bucketMs={bucketMs}
-          categories={["Packet loss"]} colors={["#ef4444"]} unit="%" onRangeSelect={applyZoom} markers={markers} />
+          categories={["Packet loss"]} colors={["#ef4444"]} unit="%" onRangeSelect={applyZoom} markers={markers} connectNulls={!!variant} />
         <PingChart title="Jitter (ms)" loading={loading} data={chartData} bucketMs={bucketMs}
-          categories={["Jitter"]} colors={["#8b5cf6"]} unit="ms" onRangeSelect={applyZoom} markers={markers} />
+          categories={["Jitter"]} colors={["#8b5cf6"]} unit="ms" onRangeSelect={applyZoom} markers={markers} connectNulls={!!variant} />
         <PingChart title="Per-hop latency (ms) — 6 hops that move most" loading={loading} data={hopData} bucketMs={bucketMs}
-          categories={hopKeys} colors={HOP_COLORS.slice(0, hopKeys.length)} unit="ms" onRangeSelect={applyZoom} markers={markers} />
+          categories={hopKeys} colors={HOP_COLORS.slice(0, hopKeys.length)} unit="ms" onRangeSelect={applyZoom} markers={markers} connectNulls={!!variant} />
       </div>
 
       {/* Path variants in range (plan §1.3 #4) */}
@@ -275,7 +321,8 @@ export function MtrSeriesDetail({
         <div className="flex flex-wrap items-center gap-2 mb-3">
           <h3 className="text-sm font-semibold">Path variants in range</h3>
           <span className="text-[11px] text-muted-foreground">
-            one row per raw path_hash · a different target IP (DNS rotation) or a silent hop also makes a new hash
+            click a row to see only that variant (range jumps to when it was active) · one row per raw path_hash ·
+            a different target IP (DNS rotation) or a silent hop also makes a new hash
           </span>
         </div>
         <div className="rounded-md border border-border overflow-x-auto">
@@ -297,11 +344,20 @@ export function MtrSeriesDetail({
             </thead>
             <tbody>
               {(d?.variants ?? []).map((v) => (
-                <tr key={v.path_hash} className={cn("border-t border-border", v.path_hash === run?.path_hash && "bg-primary/5")}>
+                <tr key={v.path_hash} onClick={() => selectVariant(v)}
+                  title={variant === v.path_hash ? "Click again to show all paths" : "Show only this path variant"}
+                  className={cn("border-t border-border cursor-pointer hover:bg-muted/30",
+                    variant === v.path_hash && "bg-primary/10 ring-1 ring-inset ring-primary/40")}>
                   <td className="px-3 py-1.5 whitespace-nowrap">
                     <span className="inline-block w-2 h-2 rounded-full mr-1.5 align-middle" style={{ backgroundColor: variantColor(v.path_hash) }} />
                     <span className="font-mono">{v.path_hash}</span>
-                    {v.path_hash === run?.path_hash ? <span className="ml-1.5 text-[10px] text-muted-foreground">current</span> : null}
+                    {v.path_hash === series.latest?.path_hash ? <span className="ml-1.5 text-[10px] text-muted-foreground">current</span> : null}
+                    {variant === v.path_hash ? <span className="ml-1.5 text-[10px] text-primary font-medium">● focused</span> : null}
+                    {v.same_route && v.path_hash !== series.latest?.path_hash ? (
+                      <span className="ml-1.5 text-[10px] text-muted-foreground" title="The tracker treats this as the current route: it differs only by ECMP or the target IP (DNS rotation)">
+                        ≈ same route
+                      </span>
+                    ) : null}
                   </td>
                   <td className="px-3 py-1.5 font-mono text-muted-foreground">{v.as_path ?? "—"}</td>
                   <td className="px-3 py-1.5">{v.isp ?? "—"}</td>
@@ -325,7 +381,8 @@ export function MtrSeriesDetail({
 
       <ChangeLog seriesId={series.id} refreshMs={refreshMs} />
 
-      <RunHistory seriesId={series.id} gteMs={gteMs} lteMs={lteMs} variantColor={variantColor} events={d?.events ?? []} />
+      <RunHistory seriesId={series.id} gteMs={gteMs} lteMs={lteMs} variantColor={variantColor} events={d?.events ?? []}
+        pathHash={variant} />
 
       <p className="text-xs text-muted-foreground border-t border-border pt-3 mt-4">
         Status comes from the end-to-end result only: Unreachable = the latest run did not reach the target; Degraded =
@@ -346,6 +403,46 @@ function Kpi({ label, value, hint }: { label: string; value: string; hint?: stri
       <div className="text-xs text-muted-foreground">{label}</div>
       <div className="text-2xl font-semibold tabular-nums mt-1">{value}</div>
       {hint ? <div className="text-[11px] text-muted-foreground mt-0.5">{hint}</div> : null}
+    </div>
+  );
+}
+
+// Focused path variant: what it is and when it was active, with the way back to all paths.
+function VariantBanner({ hash, meta, color, onClear }: {
+  hash: string;
+  meta: MtrVariant | undefined;
+  color: string;
+  onClear: () => void;
+}) {
+  return (
+    <div className="rounded-lg border border-primary/40 bg-primary/5 px-3 py-2 mb-4 text-xs">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <span className="font-semibold">
+          <span className="inline-block w-2 h-2 rounded-full mr-1.5 align-middle" style={{ backgroundColor: color }} />
+          Path variant <span className="font-mono">{hash}</span>
+        </span>
+        {meta ? (
+          <>
+            <span className="text-muted-foreground">AS path <span className="font-mono text-foreground">{meta.as_path ?? "—"}</span></span>
+            <span className="text-muted-foreground">uplink <b className="text-foreground font-medium">{meta.isp ?? "—"}</b></span>
+            <span className="text-muted-foreground">{meta.hop_count ?? "—"} hops</span>
+            <span className="text-muted-foreground">
+              active {formatDateTime(meta.first_seen_ms, { timeZone: "Asia/Jakarta" })} → {formatDateTime(meta.last_seen_ms, { timeZone: "Asia/Jakarta" })} WIB
+            </span>
+            <span className="text-muted-foreground">{meta.runs} runs · avg {fmtMs(meta.avg_ms)} · loss {fmtPct(meta.loss_pct)}</span>
+          </>
+        ) : (
+          <span className="text-muted-foreground">not seen in this range — widen it or go back to all paths</span>
+        )}
+        <button onClick={onClear} className="ml-auto px-2.5 py-1 rounded-md border border-border bg-background hover:bg-muted/50">
+          ← All paths
+        </button>
+      </div>
+      {meta?.path ? <div className="font-mono text-[10.5px] text-muted-foreground mt-1 break-all">{meta.path}</div> : null}
+      <div className="text-[11px] text-muted-foreground mt-1">
+        Tiles, charts, path map and run history show only runs of this variant. Chart lines join its runs across
+        minutes when another variant was in use; the run history lists the exact times.
+      </div>
     </div>
   );
 }

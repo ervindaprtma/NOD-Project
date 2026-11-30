@@ -97,6 +97,8 @@ interface AreaChartProps {
   // Optional second Y axis on the right for series in another unit (e.g. "Util %" next to
   // Mbps). Those series use its formatter in the axis and the tooltip.
   rightAxis?: { categories: string[]; valueFormatter: (value: number) => string; domain?: any[] };
+  // Draw lines across empty buckets instead of leaving gaps (e.g. a series sampled every other bucket).
+  connectNulls?: boolean;
 }
 
 // ── AreaChart Component ───────────────────────────────────────────
@@ -122,6 +124,7 @@ export function AreaChart({
   bands,
   markers,
   rightAxis,
+  connectNulls = false,
 }: AreaChartProps) {
   // Recharts ties reference areas/lines to a Y axis id; keep the default id when there is
   // only one axis so existing charts are unchanged.
@@ -282,6 +285,7 @@ export function AreaChart({
               fill={resolveColor(colors?.[i] || CHART_COLORS[i], i)}
               fillOpacity={showGradient ? 0.15 : 0}
               strokeWidth={2}
+              connectNulls={connectNulls}
               dot={false}
               activeDot={{ r: 4, strokeWidth: 0 }}
             />
