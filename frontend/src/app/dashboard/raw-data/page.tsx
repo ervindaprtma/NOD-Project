@@ -5,7 +5,8 @@ import useSWR from "swr";
 import { swrFetcher, getAccessToken, hasMinRole } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { TIME_PRESETS, formatBytes, getDefaultTimeRange, formatDateTime } from "@/lib/constants";
-import { TagFilterField, splitChips } from "@/components/TagFilterField";
+import { TagFilterField, splitChips, withChip } from "@/components/TagFilterField";
+import { useFilterContextMenu, ipTargets, type FilterTarget } from "@/components/FilterContextMenu";
 import type { RawFlowRecord, APIResponse } from "@/types";
 
 // ── Constants ────────────────────────────────────────────────────
@@ -45,6 +46,34 @@ const defaultFilters: FilterState = {
   correlation_id: [],
 };
 
+// Filter panel labels — also the right-click menu's "Filter <label>" text.
+const FILTER_LABELS: Record<keyof FilterState, string> = {
+  client_ip: "Client IP", server_ip: "Server IP", application: "Application", category: "Category",
+  risk: "Risk", vendor: "Vendor", tech: "Technology", behavior: "Behavior", protocol: "Protocol",
+  dst_port: "Dst Port", ingress_interface: "Ingress Interface", egress_interface: "Egress Interface",
+  correlation_id: "Correlation ID",
+};
+
+/** Right-click targets for one table cell: IPs offer both role columns; columns that share a
+ *  filter key with the panel map 1:1; anything else (bytes, timestamp, …) has none. */
+function cellTargets(key: string, val: unknown): FilterTarget[] | null {
+  if (val === null || val === undefined || val === "") return null;
+  if (key === "dst_port" && Number(val) === 0) return null; // 0 = flow had no server port
+  const v = String(val);
+  if (key === "client_ip" || key === "server_ip") return ipTargets(v, key);
+  if (key === "tech") {
+    // Multi-valued field, served joined as "A, B" — one choice per value (a joined string
+    // would never match a single indexed term).
+    const parts = v.split(",").map((t) => t.trim()).filter(Boolean);
+    return parts.map((t) => ({ field: "tech", label: FILTER_LABELS.tech, value: t }));
+  }
+  if (key in FILTER_LABELS) {
+    const field = key as keyof FilterState;
+    return [{ field, label: FILTER_LABELS[field], value: v }];
+  }
+  return null;
+}
+
 function countActiveFilters(f: FilterState): number {
   return Object.values(f).reduce((n, arr) => n + arr.length, 0);
 }
@@ -63,6 +92,15 @@ export default function RawDataPage() {
   const [siteName, setSiteName] = useState("Site_FGT-DC");
   const [pathFilter, setPathFilter] = useState("internet");
   const [direction, setDirection] = useState(""); // upload, download
+
+  // Right-click a cell value → applied at once (mirrored into the panel draft), back to page 1.
+  function addFilter(field: string, value: string, exclude: boolean) {
+    const k = field as keyof FilterState;
+    setFilters((f) => ({ ...f, [k]: withChip(f[k], value, exclude) }));
+    setDraftFilters((f) => ({ ...f, [k]: withChip(f[k], value, exclude) }));
+    resetPagination();
+  }
+  const filterMenu = useFilterContextMenu(addFilter);
 
   // ── Pagination state (search_after cursor stack) ──────────────
   const [cursorStack, setCursorStack] = useState<(number | string)[][]>([]);
@@ -462,6 +500,10 @@ export default function RawDataPage() {
                   <tr key={i} className="border-b last:border-0 hover:bg-muted/30 transition-colors">
                     {visibleCols.map((col) => {
                       const val = row[col.key];
+                      const targets = cellTargets(col.key, val);
+                      const ctxProps = targets
+                        ? { onContextMenu: (e: React.MouseEvent) => filterMenu.open(e, targets) }
+                        : {};
                       if (col.key === "timestamp") {
                         return (
                           <td key={col.key} className="py-2 px-3 font-mono whitespace-nowrap">
@@ -485,7 +527,7 @@ export default function RawDataPage() {
                       }
                       if (col.key === "dst_port") {
                         return (
-                          <td key={col.key} className="py-2 px-3 font-mono text-center">
+                          <td key={col.key} className="py-2 px-3 font-mono text-center" {...ctxProps}>
                             {val}
                           </td>
                         );
@@ -524,7 +566,7 @@ export default function RawDataPage() {
                       }
                       if (col.key === "correlation_id") {
                         return (
-                          <td key={col.key} className="py-2 px-3 font-mono text-[11px]">
+                          <td key={col.key} className="py-2 px-3 font-mono text-[11px]" {...ctxProps}>
                             <span className="break-all" title={String(val || "")}>
                               {String(val || "—")}
                             </span>
@@ -560,7 +602,8 @@ export default function RawDataPage() {
                             ) : (
                               <span className="flex flex-wrap gap-1">
                                 {arr.map((b, bi) => (
-                                  <span key={bi} className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-indigo-100 text-indigo-800 dark:bg-indigo-900/30 dark:text-indigo-400">
+                                  <span key={bi} className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-indigo-100 text-indigo-800 dark:bg-indigo-900/30 dark:text-indigo-400"
+                                    onContextMenu={(e) => filterMenu.open(e, cellTargets("behavior", b) || [])}>
                                     {b}
                                   </span>
                                 ))}
@@ -570,7 +613,7 @@ export default function RawDataPage() {
                         );
                       }
                       return (
-                        <td key={col.key} className="py-2 px-3 font-mono text-[11px] whitespace-nowrap truncate max-w-[150px]" title={String(val || "")}>
+                        <td key={col.key} className="py-2 px-3 font-mono text-[11px] whitespace-nowrap truncate max-w-[150px]" title={String(val || "")} {...ctxProps}>
                           {String(val || "—")}
                         </td>
                       );
@@ -611,6 +654,8 @@ export default function RawDataPage() {
           </span>
         </div>
       </div>
+
+      {filterMenu.menu}
     </div>
   );
 }

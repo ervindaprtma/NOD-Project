@@ -57,6 +57,8 @@ async def traffic_inbound_summary(
     src_as_org: str = Query("", description="Filter: source AS org (comma-separated)"),
     ingress_interface: str = Query("", description="Filter: ingress interface"),
     egress_interface: str = Query("", description="Filter: egress interface"),
+    src_country: str = Query("", description="Filter: source country (client side, comma-separated, contains)"),
+    metric: str = Query("", pattern=r"^(total|upload|download)?$", description="View: total (default), upload (client bytes) or download (server bytes); re-ranks Top-N"),
     current_user=Depends(get_current_user),
 ):
     """Returns all traffic inbound widget data (service/port-based)."""
@@ -71,7 +73,7 @@ async def traffic_inbound_summary(
         gte_ms=gte_ms, lte_ms=lte_ms, site_name=site_name, path_filter="inbound-vip",
         app_filter=app_filter, client_ip=client_ip, server_ip=server_ip,
         protocol=protocol, dst_port=parse_ports(dst_port), src_as_org=src_as_org,
-        ingress_interface=ingress_interface, egress_interface=egress_interface,
+        ingress_interface=ingress_interface, egress_interface=egress_interface, src_country=src_country, metric=metric,
     )
     elapsed = int((time.monotonic() - t0) * 1000)
     meta = build_meta(elapsed, degraded, err)
@@ -107,6 +109,8 @@ async def traffic_inbound_chart(
     src_as_org: str = Query("", description="Filter: source AS org (comma-separated)"),
     ingress_interface: str = Query("", description="Filter: ingress interface"),
     egress_interface: str = Query("", description="Filter: egress interface"),
+    src_country: str = Query("", description="Filter: source country (client side, comma-separated, contains)"),
+    metric: str = Query("", pattern=r"^(total|upload|download)?$", description="View: total (default), upload (client bytes) or download (server bytes); re-ranks Top-N"),
     current_user=Depends(get_current_user),
 ):
     """Returns stacked bar chart for service throughput (port-based)."""
@@ -122,7 +126,7 @@ async def traffic_inbound_chart(
         path_filter="inbound-vip", bucket_seconds=bucket_seconds,
         app_filter=app_filter, client_ip=client_ip, server_ip=server_ip,
         protocol=protocol, dst_port=parse_ports(dst_port), src_as_org=src_as_org,
-        ingress_interface=ingress_interface, egress_interface=egress_interface,
+        ingress_interface=ingress_interface, egress_interface=egress_interface, src_country=src_country, metric=metric,
     )
     elapsed = int((time.monotonic() - t0) * 1000)
     meta = build_meta(elapsed, degraded, err)
@@ -155,6 +159,7 @@ async def traffic_inbound_table(
     src_as_org: str = Query("", description="Filter: source AS org (comma-separated)"),
     ingress_interface: str = Query("", description="Filter: ingress interface"),
     egress_interface: str = Query("", description="Filter: egress interface"),
+    src_country: str = Query("", description="Filter: source country (client side, comma-separated, contains)"),
     current_user=Depends(get_current_user),
 ):
     """Returns paginated inbound flow records with composite aggregation."""
@@ -176,7 +181,7 @@ async def traffic_inbound_table(
         after=after_key, path_filter="inbound-vip",
         app_filter=app_filter, client_ip=client_ip, server_ip=server_ip,
         protocol=protocol, dst_port=parse_ports(dst_port), src_as_org=src_as_org,
-        ingress_interface=ingress_interface, egress_interface=egress_interface,
+        ingress_interface=ingress_interface, egress_interface=egress_interface, src_country=src_country,
     )
     elapsed = int((time.monotonic() - t0) * 1000)
     meta = build_meta(elapsed, degraded, err)
@@ -209,6 +214,7 @@ async def traffic_inbound_sankey(
     src_as_org: str = Query("", description="Filter: source AS org (comma-separated)"),
     ingress_interface: str = Query("", description="Filter: ingress interface"),
     egress_interface: str = Query("", description="Filter: egress interface"),
+    src_country: str = Query("", description="Filter: source country (client side, comma-separated, contains)"),
     current_user=Depends(get_current_user),
 ):
     """Returns Sankey diagram nodes+links. direction='' for unfiltered, 'upload' or 'download' for zone-based direction."""
@@ -224,7 +230,7 @@ async def traffic_inbound_sankey(
         direction=direction,
         app_filter=app_filter, client_ip=client_ip, server_ip=server_ip,
         protocol=protocol, dst_port=parse_ports(dst_port), src_as_org=src_as_org,
-        ingress_interface=ingress_interface, egress_interface=egress_interface,
+        ingress_interface=ingress_interface, egress_interface=egress_interface, src_country=src_country,
     )
     elapsed = int((time.monotonic() - t0) * 1000)
     meta = build_meta(elapsed, degraded, err)

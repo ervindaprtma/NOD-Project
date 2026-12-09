@@ -27,7 +27,11 @@ import { DegradedBanner } from "@/components/panels/DegradedBanner";
 import TimeRangePicker, {
   type CustomTimeRange,
 } from "@/components/panels/TimeRangePicker";
-import { TagFilterField, splitChips } from "@/components/TagFilterField";
+import { TagFilterField, splitChips, withChip } from "@/components/TagFilterField";
+import { useFilterContextMenu, ipTargets, type FilterTarget } from "@/components/FilterContextMenu";
+import {
+  ByteViewToggle, BYTE_VIEW_SUFFIX, metricQS, pickBytes, pickRowBytes, topRowsByView, type ByteView,
+} from "@/components/panels/ByteViewToggle";
 
 import { AreaChart } from "@/components/charts/AreaChart";
 import { ChartHeader } from "@/components/charts/ChartHeader";
@@ -58,6 +62,7 @@ interface FilterState {
   risk: string[];
   vendor: string[];
   tech: string[];
+  dst_country: string[];
 }
 
 const defaultFilters: FilterState = {
@@ -73,7 +78,30 @@ const defaultFilters: FilterState = {
   risk: [],
   vendor: [],
   tech: [],
+  dst_country: [],
 };
+
+// Filter panel labels — also the right-click menu's "Filter <label>" text.
+const FILTER_LABELS: Record<keyof FilterState, string> = {
+  application: "Application",
+  category: "Category",
+  client_ip: "Client IP",
+  server_ip: "Server IP",
+  protocol: "Protocol",
+  dst_port: "Dst Port",
+  dst_as_org: "Destination AS",
+  ingress_interface: "Ingress Interface",
+  egress_interface: "Egress Interface",
+  risk: "Risk",
+  vendor: "Vendor",
+  tech: "Technology",
+  dst_country: "Destination Country",
+};
+
+/** Right-click target for one filter field. */
+function ft(field: keyof FilterState, value: string): FilterTarget[] {
+  return [{ field, label: FILTER_LABELS[field], value }];
+}
 
 function countActiveFilters(f: FilterState): number {
   let n = 0;
@@ -89,6 +117,7 @@ function countActiveFilters(f: FilterState): number {
   if (f.risk.length > 0) n++;
   if (f.vendor.length > 0) n++;
   if (f.tech.length > 0) n++;
+  if (f.dst_country.length > 0) n++;
   return n;
 }
 
@@ -118,6 +147,7 @@ export default function TrafficPage() {
   const [filters, setFilters] = useState<FilterState>(defaultFilters);
   const [draftFilters, setDraftFilters] = useState<FilterState>(defaultFilters);
   const [showFilters, setShowFilters] = useState(false);
+  const [byteView, setByteView] = useState<ByteView>("total");
 
   const token = typeof window !== "undefined" ? getAccessToken() : null;
 
@@ -173,15 +203,16 @@ export default function TrafficPage() {
     push("risk_filter", filters.risk);
     push("vendor_filter", filters.vendor);
     push("tech_filter", filters.tech);
+    push("dst_country", filters.dst_country);
     return parts.length > 0 ? "&" + parts.join("&") : "";
   }, [filters]);
 
   // ── SWR keys ──
   const summaryKey = token
-    ? `/api/v1/traffic-flow/summary?site_name=${siteName}&gte_ms=${currentGteMs}&lte_ms=${currentLteMs}${filterQS}`
+    ? `/api/v1/traffic-flow/summary?site_name=${siteName}&gte_ms=${currentGteMs}&lte_ms=${currentLteMs}${filterQS}${metricQS(byteView)}`
     : null;
   const chartKey = token
-    ? `/api/v1/traffic-flow/chart?site_name=${siteName}&gte_ms=${currentGteMs}&lte_ms=${currentLteMs}&bucket_seconds=${bucketSeconds}${filterQS}`
+    ? `/api/v1/traffic-flow/chart?site_name=${siteName}&gte_ms=${currentGteMs}&lte_ms=${currentLteMs}&bucket_seconds=${bucketSeconds}${filterQS}${metricQS(byteView)}`
     : null;
   const tableKey = token
     ? `/api/v1/traffic-flow/table?site_name=${siteName}&gte_ms=${currentGteMs}&lte_ms=${currentLteMs}${filterQS}`
@@ -344,6 +375,15 @@ export default function TrafficPage() {
     setFilters(defaultFilters);
   }
 
+  // Right-click a listed value → applied at once and mirrored into the panel draft.
+  function addFilter(field: string, value: string, exclude: boolean) {
+    const k = field as keyof FilterState;
+    setFilters((f) => ({ ...f, [k]: withChip(f[k], value, exclude) }));
+    setDraftFilters((f) => ({ ...f, [k]: withChip(f[k], value, exclude) }));
+  }
+  const filterMenu = useFilterContextMenu(addFilter);
+  const bv = (x: Parameters<typeof pickBytes>[0]) => pickBytes(x, byteView);
+
   const activeFilterCount = countActiveFilters(filters);
 
   // ── Render ──
@@ -474,6 +514,8 @@ export default function TrafficPage() {
                 onChange={(v) => setDraftFilters({ ...draftFilters, vendor: v })} />
               <TagFilterField label="Technology" values={draftFilters.tech}
                 onChange={(v) => setDraftFilters({ ...draftFilters, tech: v })} />
+              <TagFilterField label={FILTER_LABELS.dst_country} values={draftFilters.dst_country}
+                onChange={(v) => setDraftFilters({ ...draftFilters, dst_country: v })} />
             </div>
             <div className="flex items-center gap-2 mt-3">
               <button onClick={applyFilters}
@@ -501,6 +543,9 @@ export default function TrafficPage() {
         </TabsList>
         {/* ═══ OVERVIEW TAB ═══ */}
         <TabsContent value="overview">
+            <div className="flex justify-end mb-4">
+              <ByteViewToggle value={byteView} onChange={setByteView} />
+            </div>
             {!summaryLoading && !chartLoading && !tableLoading && !hasError && !summary && !chart && !table && (
               <div className="p-4 rounded-lg bg-amber-50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-sm">
                 No traffic flow data returned for {SITE_LABELS[siteName] || siteName}.
@@ -511,17 +556,19 @@ export default function TrafficPage() {
             {/* ═══ ROW 1 — 2 Wide Cards ═══ */}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-6">
               <RankedCard
+                onFilter={filterMenu.open}
                 title="Top Applications"
                 loading={summaryLoading}
                 error={!!summaryError}
-                items={(summary?.top_apps || []).filter(a => a.app_name !== "app-0").slice(0, 10).map(a => ({ name: a.app_name, value: a.total_bytes }))}
+                items={(summary?.top_apps || []).filter(a => a.app_name !== "app-0").slice(0, 10).map(a => ({ name: a.app_name, value: bv(a), targets: ft("application", a.app_name) }))}
                 color="blue" wide
               />
               <RankedCard
+                onFilter={filterMenu.open}
                 title="Top Categories"
                 loading={summaryLoading}
                 error={!!summaryError}
-                items={(summary?.app_categories || []).filter(c => c.category_name !== "app-0").slice(0, 10).map(c => ({ name: c.category_name, value: c.total_bytes }))}
+                items={(summary?.app_categories || []).filter(c => c.category_name !== "app-0").slice(0, 10).map(c => ({ name: c.category_name, value: bv(c), targets: ft("category", c.category_name) }))}
                 color="emerald" wide
               />
             </div>
@@ -529,31 +576,35 @@ export default function TrafficPage() {
             {/* ═══ ROW 2 — 4 Medium Cards ═══ */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
               <RankedCard
+                onFilter={filterMenu.open}
                 title="Top Dest AS Orgs"
                 loading={summaryLoading}
                 error={!!summaryError}
-                items={(summary?.top_dst_as_org || []).slice(0, 10).map(o => ({ name: o.org_name, value: o.total_bytes }))}
+                items={(summary?.top_dst_as_org || []).slice(0, 10).map(o => ({ name: o.org_name, value: bv(o), targets: ft("dst_as_org", o.org_name) }))}
                 color="amber"
               />
               <RankedCard
+                onFilter={filterMenu.open}
                 title="Top Dest Countries"
                 loading={summaryLoading}
                 error={!!summaryError}
-                items={(summary?.top_dst_as_country || []).slice(0, 10).map(c => ({ name: `${flagEmoji(c.flag_code)} ${c.country}`, value: c.total_bytes }))}
+                items={(summary?.top_dst_as_country || []).slice(0, 10).map(c => ({ name: `${flagEmoji(c.flag_code)} ${c.country}`, value: bv(c), targets: ft("dst_country", c.country) }))}
                 color="indigo"
               />
               <RankedCard
+                onFilter={filterMenu.open}
                 title="Top Client IPs"
                 loading={summaryLoading}
                 error={!!summaryError}
-                items={(summary?.top_clients || []).slice(0, 10).map(c => ({ name: c.ip, value: c.total_bytes, mono: true }))}
+                items={(summary?.top_clients || []).slice(0, 10).map(c => ({ name: c.ip, value: bv(c), mono: true, targets: ipTargets(c.ip, "client_ip") }))}
                 color="violet"
               />
               <RankedCard
+                onFilter={filterMenu.open}
                 title="Top Server IPs"
                 loading={summaryLoading}
                 error={!!summaryError}
-                items={(summary?.top_servers || []).slice(0, 10).map(s => ({ name: s.ip + (s.hostname ? ` (${s.hostname})` : ""), value: s.total_bytes, mono: true }))}
+                items={(summary?.top_servers || []).slice(0, 10).map(s => ({ name: s.ip + (s.hostname ? ` (${s.hostname})` : ""), value: bv(s), mono: true, targets: ipTargets(s.ip, "server_ip") }))}
                 color="pink"
               />
             </div>
@@ -565,24 +616,27 @@ export default function TrafficPage() {
                 the Risk (severity-sorted) bars stay inside the card. */}
             <div className="grid grid-cols-3 gap-4 mb-6">
               <RankedCard
+                onFilter={filterMenu.open}
                 title="Application Risk"
                 loading={summaryLoading}
                 error={!!summaryError}
-                items={(summary?.top_risk || []).map(r => ({ name: r.risk, value: r.total_bytes }))}
+                items={(summary?.top_risk || []).map(r => ({ name: r.risk, value: bv(r), targets: ft("risk", r.risk) }))}
                 color="rose"
               />
               <RankedCard
+                onFilter={filterMenu.open}
                 title="Top Vendors"
                 loading={summaryLoading}
                 error={!!summaryError}
-                items={(summary?.top_vendor || []).slice(0, 10).map(v => ({ name: v.vendor, value: v.total_bytes }))}
+                items={(summary?.top_vendor || []).slice(0, 10).map(v => ({ name: v.vendor, value: bv(v), targets: ft("vendor", v.vendor) }))}
                 color="sky"
               />
               <RankedCard
+                onFilter={filterMenu.open}
                 title="Top Technologies"
                 loading={summaryLoading}
                 error={!!summaryError}
-                items={(summary?.top_tech || []).slice(0, 10).map(t => ({ name: t.tech, value: t.total_bytes }))}
+                items={(summary?.top_tech || []).slice(0, 10).map(t => ({ name: t.tech, value: bv(t), targets: ft("tech", t.tech) }))}
                 color="teal"
               />
             </div>
@@ -590,17 +644,19 @@ export default function TrafficPage() {
             {/* ═══ ROW 4 — Ingress + Egress ═══ */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-6">
               <RankedCard
+                onFilter={filterMenu.open}
                 title="Ingress Interfaces"
                 loading={summaryLoading}
                 error={!!summaryError}
-                items={(summary?.ingress_breakdown || []).slice(0, 10).map(e => ({ name: e.interface, value: e.total_bytes, mono: true }))}
+                items={(summary?.ingress_breakdown || []).slice(0, 10).map(e => ({ name: e.interface, value: bv(e), mono: true, targets: ft("ingress_interface", e.interface) }))}
                 color="emerald"
               />
               <RankedCard
+                onFilter={filterMenu.open}
                 title="Egress Interfaces"
                 loading={summaryLoading}
                 error={!!summaryError}
-                items={(summary?.egress_breakdown || []).slice(0, 10).map(e => ({ name: e.interface, value: e.total_bytes, mono: true }))}
+                items={(summary?.egress_breakdown || []).slice(0, 10).map(e => ({ name: e.interface, value: bv(e), mono: true, targets: ft("egress_interface", e.interface) }))}
                 color="orange"
               />
             </div>
@@ -608,10 +664,11 @@ export default function TrafficPage() {
             {/* ═══ ROW 5 — Protocol ═══ */}
             <div className="mb-6">
               <RankedCard
+                onFilter={filterMenu.open}
                 title="Protocol Distribution"
                 loading={summaryLoading}
                 error={!!summaryError}
-                items={(summary?.protocol_dist || []).map(p => ({ name: p.protocol, value: p.total_bytes }))}
+                items={(summary?.protocol_dist || []).map(p => ({ name: p.protocol, value: bv(p), targets: ft("protocol", p.protocol) }))}
                 color="cyan" wide
               />
             </div>
@@ -619,7 +676,7 @@ export default function TrafficPage() {
             {/* ═══ ROW 5 — Throughput Charts ═══ */}
             <div className="space-y-4 mb-6">
               <div className="bg-card border border-border/60 dark:border-border/40 rounded-lg shadow-sm dark:shadow-none dark:ring-1 dark:ring-white/20 p-6">
-                <ChartHeader title="Total Throughput Over Time (up + down)" isZoomed={isZoomed} onReset={resetZoom} />
+                <ChartHeader title={`Total Throughput Over Time (${BYTE_VIEW_SUFFIX[byteView]})`} isZoomed={isZoomed} onReset={resetZoom} />
                 {chartLoading ? (
                   <SkeletonChart />
                 ) : chartError ? (
@@ -644,7 +701,7 @@ export default function TrafficPage() {
                 )}
               </div>
               <div className="bg-card border border-border/60 dark:border-border/40 rounded-lg shadow-sm dark:shadow-none dark:ring-1 dark:ring-white/20 p-6">
-                <ChartHeader title="App Throughput (Mbps, up + down)" isZoomed={isZoomed} onReset={resetZoom} />
+                <ChartHeader title={`App Throughput (Mbps, ${BYTE_VIEW_SUFFIX[byteView]})`} isZoomed={isZoomed} onReset={resetZoom} />
                 {chartLoading ? (
                   <SkeletonChart />
                 ) : chartError ? (
@@ -674,7 +731,7 @@ export default function TrafficPage() {
               ) : tableError ? (
                 <ErrorText />
               ) : table?.records && table.records.length > 0 ? (
-                <FlowRecordsTable records={table.records.filter(r => r.app_name !== "app-0").slice(0, 25)} />
+                <FlowRecordsTable records={topRowsByView(table.records.filter(r => r.app_name !== "app-0"), byteView, 25)} view={byteView} onFilter={filterMenu.open} />
               ) : (
                 <EmptyState message="No flow records found" />
               )}
@@ -702,6 +759,8 @@ export default function TrafficPage() {
             </div>
         </TabsContent>
       </Tabs>
+
+      {filterMenu.menu}
 
       {/* Custom TimeRangePicker */}
       <TimeRangePicker
@@ -939,9 +998,10 @@ interface RankedItem {
   name: string;
   value: number;
   mono?: boolean;
+  targets?: FilterTarget[]; // right-click → add to Filters
 }
 
-function RankedCard({ title, loading, error, items, color, wide, className }: {
+function RankedCard({ title, loading, error, items, color, wide, className, onFilter }: {
   title: string;
   loading: boolean;
   error: boolean;
@@ -949,6 +1009,7 @@ function RankedCard({ title, loading, error, items, color, wide, className }: {
   color: string;
   wide?: boolean;
   className?: string;
+  onFilter?: (e: React.MouseEvent, targets: FilterTarget[]) => void;
 }) {
   const c = RANK_COLORS[color] || RANK_COLORS.blue;
   // True max, NOT items[0]: the Risk card is sorted by SEVERITY (Critical→Low), so its first
@@ -969,7 +1030,8 @@ function RankedCard({ title, loading, error, items, color, wide, className }: {
             const pct = Math.max(2, Math.min(100, (item.value / maxVal) * 100));
             const opacity = 1 - i * 0.06;
             return (
-              <div key={i} className="flex items-center gap-2 text-xs">
+              <div key={i} className={cn("flex items-center gap-2 text-xs", item.targets && onFilter && "cursor-context-menu")}
+                onContextMenu={item.targets && onFilter ? (e) => onFilter(e, item.targets!) : undefined}>
                 <span className="w-5 text-right text-muted-foreground shrink-0">{i + 1}</span>
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center justify-between mb-0.5">
@@ -1018,7 +1080,11 @@ function isPrivateIP(ip: string): boolean {
   return false;
 }
 
-function FlowRecordsTable({ records }: { records: TrafficFlowTableRecord[] }) {
+function FlowRecordsTable({ records, view, onFilter }: {
+  records: TrafficFlowTableRecord[];
+  view: ByteView;
+  onFilter: (e: React.MouseEvent, targets: FilterTarget[]) => void;
+}) {
   return (
     <div className="overflow-x-auto">
       <table className="w-full text-xs">
@@ -1027,7 +1093,7 @@ function FlowRecordsTable({ records }: { records: TrafficFlowTableRecord[] }) {
             <th className="py-2 pr-3 font-medium">Client IP</th>
             <th className="py-2 pr-3 font-medium">Server IP</th>
             <th className="py-2 pr-3 font-medium">App Name</th>
-            <th className="py-2 pr-3 font-medium text-right">Bytes</th>
+            <th className="py-2 pr-3 font-medium text-right">{view === "upload" ? "Upload" : view === "download" ? "Download" : "Bytes"}</th>
             <th className="py-2 pr-3 font-medium text-right">Packets</th>
             <th className="py-2 font-medium text-right">Sessions</th>
           </tr>
@@ -1035,7 +1101,7 @@ function FlowRecordsTable({ records }: { records: TrafficFlowTableRecord[] }) {
         <tbody>
           {records.map((r, i) => (
             <tr key={i} className="border-b border-muted/50 last:border-0 hover:bg-muted/30 transition-colors">
-              <td className="py-1.5 pr-3 font-mono text-[11px]">
+              <td className="py-1.5 pr-3 font-mono text-[11px] cursor-context-menu" onContextMenu={(e) => onFilter(e, ipTargets(r.client_ip, "client_ip"))}>
                 <span className={isPrivateIP(r.client_ip) ? "text-blue-600 dark:text-blue-400" : "text-amber-600 dark:text-amber-400"}>
                   {r.client_ip}
                 </span>
@@ -1043,7 +1109,7 @@ function FlowRecordsTable({ records }: { records: TrafficFlowTableRecord[] }) {
                   {isPrivateIP(r.client_ip) ? "PRI" : "PUB"}
                 </span>
               </td>
-              <td className="py-1.5 pr-3 font-mono text-[11px]">
+              <td className="py-1.5 pr-3 font-mono text-[11px] cursor-context-menu" onContextMenu={(e) => onFilter(e, ipTargets(r.server_ip, "server_ip"))}>
                 <span className={isPrivateIP(r.server_ip) ? "text-blue-600 dark:text-blue-400" : "text-amber-600 dark:text-amber-400"}>
                   {r.server_ip}
                 </span>
@@ -1051,8 +1117,8 @@ function FlowRecordsTable({ records }: { records: TrafficFlowTableRecord[] }) {
                   {isPrivateIP(r.server_ip) ? "PRI" : "PUB"}
                 </span>
               </td>
-              <td className="py-1.5 pr-3 truncate max-w-[150px]">{r.app_name}</td>
-              <td className="py-1.5 pr-3 text-right whitespace-nowrap">{formatBytes(r.bytes)}</td>
+              <td className="py-1.5 pr-3 truncate max-w-[150px] cursor-context-menu" onContextMenu={(e) => onFilter(e, ft("application", r.app_name))}>{r.app_name}</td>
+              <td className="py-1.5 pr-3 text-right whitespace-nowrap">{formatBytes(pickRowBytes(r, view))}</td>
               <td className="py-1.5 pr-3 text-right whitespace-nowrap">{r.packets.toLocaleString()}</td>
               <td className="py-1.5 text-right whitespace-nowrap">{r.sessions.toLocaleString()}</td>
             </tr>

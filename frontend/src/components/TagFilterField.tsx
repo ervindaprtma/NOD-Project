@@ -32,6 +32,19 @@ export function splitChips(values: string[]): { include: string[]; exclude: stri
   return { include, exclude };
 }
 
+/** Add one value's chip (right-click → filter). A value keeps at most one chip per field, so
+ *  picking the opposite polarity flips it instead of adding a contradicting twin. Commas
+ *  become "*": the API splits a field on ",", and the values that carry commas (AS orgs,
+ *  countries) go to contains-filters, where "*" matches any run — so "Akamai Technologies,
+ *  Inc." still matches as one value. Exact-match fields (IPs, ports, interfaces) never hold
+ *  commas; multi-valued cells are split into one target per value before reaching here. */
+export function withChip(values: string[], value: string, exclude: boolean): string[] {
+  const v = value.trim().replace(/,/g, "*");
+  if (!v) return values;
+  const rest = values.filter((t) => chipParts(t).value !== v);
+  return [...rest, exclude ? `-${v}` : v];
+}
+
 export function TagFilterField({ label, values, onChange, mono, placeholder = "Type and press Enter" }: TagFilterFieldProps) {
   const [input, setInput] = useState("");
 

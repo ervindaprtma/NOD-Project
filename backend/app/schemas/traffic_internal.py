@@ -6,38 +6,31 @@ from __future__ import annotations
 from typing import Optional
 from pydantic import BaseModel
 
+from app.schemas.traffic_flow import ByteSplit
 
-class TopServiceItem(BaseModel):
+
+class TopServiceItem(ByteSplit):
     service_name: str
     service_port: int | None = None  # None when the label is an AppID name, not a port
-    total_bytes: int
     speed_mbps: float
     percentage: float
 
 
-class TopClientItem(BaseModel):
+class TopClientItem(ByteSplit):
     ip: str
-    total_bytes: int
-    upload_bytes: int = 0
-    download_bytes: int = 0
 
 
-class TopServerItem(BaseModel):
+class TopServerItem(ByteSplit):
     ip: str
-    total_bytes: int
-    upload_bytes: int = 0
-    download_bytes: int = 0
     hostname: str = ""
 
 
-class InterfaceBreakdownItem(BaseModel):
+class InterfaceBreakdownItem(ByteSplit):
     interface: str
-    total_bytes: int
 
 
-class ProtocolDistItem(BaseModel):
+class ProtocolDistItem(ByteSplit):
     protocol: str
-    total_bytes: int
 
 
 class TrafficInternalSummaryResponse(BaseModel):

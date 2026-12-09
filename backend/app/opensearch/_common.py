@@ -4,6 +4,8 @@ Extracted to eliminate 3× duplication across traffic_flow/inbound/internal.
 """
 from __future__ import annotations
 
+import re
+
 from app.port_service_map import port_to_service
 
 
@@ -66,11 +68,46 @@ def _multi_term(field: str, value: str) -> dict | None:
     return {"terms": {field: vals}}
 
 
+# Lucene regexp syntax characters — escaped so a filter value always matches literally.
+_REGEXP_RESERVED = set('.?+*|{}[]()"\\#@&<>~')
+_MAX_REGEXP_LEN = 1000  # OpenSearch index.max_regex_length default
+
+
+def _ci_contains_regexp(val: str) -> str:
+    """`*val*` as a case-insensitive Lucene regexp: each letter becomes a class ("[gG]").
+    The user's `*` / `?` keep their wildcard meaning (any run / any one char)."""
+    out: list[str] = []
+    for ch in val:
+        lo, up = ch.lower(), ch.upper()
+        if ch == "*":
+            out.append(".*")
+        elif ch == "?":
+            out.append(".")
+        elif lo != up and len(lo) == 1 and len(up) == 1:
+            out.append(f"[{lo}{up}]")
+        elif ch in _REGEXP_RESERVED:
+            out.append("\\" + ch)
+        else:
+            out.append(ch)
+    return ".*" + "".join(out) + ".*"
+
+
 def _wildcard(field: str, val: str) -> dict:
-    # case_insensitive: these target `keyword` fields, where wildcard matching is
-    # case-sensitive by default — a user typing "google" would otherwise get zero
-    # hits against "Google LLC".
-    return {"wildcard": {field: {"value": f"*{val}*", "case_insensitive": True}}}
+    """Case-insensitive "contains" match on a keyword field ("google" → "Google LLC").
+
+    Deliberately NOT {"wildcard": {..., "case_insensitive": True}}: on OpenSearch 3.3.2 that
+    query, combined with aggregations on the index being written, intermittently fails the
+    shard ("Index N out of bounds", "this.points[i] is null") and — worse — sometimes returns
+    wrong hit counts with no error (measured 2026-12-09: ~10-25% of runs). The equivalent
+    char-class regexp gave identical hits and 0 errors in the same test. It also avoids the
+    `constant_score_boolean` rewrite, which would hit max_clause_count (1024) on DRC, where
+    flow.server.as.org has >1300 terms per daily index. flags=NONE: no optional operators."""
+    pattern = _ci_contains_regexp(val)
+    if len(pattern) > _MAX_REGEXP_LEN:
+        # index.max_regex_length (1000) would 400 the whole request; an absurdly long value
+        # falls back to a plain (case-sensitive) wildcard, which has no such limit.
+        return {"wildcard": {field: {"value": f"*{val}*"}}}
+    return {"regexp": {field: {"value": pattern, "flags": "NONE"}}}
 
 
 def _multi_term_any(fields: list[str], value: str) -> dict | None:
@@ -111,6 +148,11 @@ def _resolve_ports(term: str) -> list[int]:
         return []
     if s.isdigit():
         return [int(s)]
+    # "Port-11105" is port_to_service()'s own label for an unregistered port — it shows up in
+    # the Service cards/tables, so it must round-trip when right-clicked or typed back.
+    m = re.fullmatch(r"port-(\d+)", s, re.IGNORECASE)
+    if m:
+        return [int(m.group(1))]
     ports: list[int] = []
     try:
         ports.append(socket.getservbyname(s))
@@ -160,22 +202,62 @@ def _bytes_sum() -> dict:
     }
 
 
+# ── Byte-view metric (Traffic* "View: Total / Upload / Download") ──
+# "" / "total" keeps today's behaviour; "upload" ranks by flow.client.bytes, "download" by
+# flow.server.bytes — the same counters the Sankey direction uses. Only the RANKING changes:
+# every bucket still carries all three sums (_bytes_sum), so responses keep true
+# total/upload/download values and the page picks the one it shows.
+_METRIC_KEYS = {"upload": "upload_bytes", "download": "download_bytes"}
+
+
+def metric_key(metric: str) -> str:
+    """Bucket sub-agg / row key holding the selected metric's bytes."""
+    return _METRIC_KEYS.get(metric, "total_bytes")
+
+
+def bytes_order(metric: str) -> dict:
+    """terms-agg `order` for the selected metric (total → BYTES_DESC, see above)."""
+    return {_METRIC_KEYS[metric]: "desc"} if metric in _METRIC_KEYS else BYTES_DESC
+
+
+def bytes3_dict(b: dict) -> dict:
+    """A _bytes_sum() bucket → {total_bytes, upload_bytes, download_bytes} ints."""
+    t, u, d = _bytes3(b)
+    return {"total_bytes": t, "upload_bytes": u, "download_bytes": d}
+
+
+def merge_filter_buckets(aggs: dict, agg_names: tuple[str, ...], inner_agg: str,
+                         metric: str = "", top_n: int = 20) -> list[dict]:
+    """Merge the per-leg `filter` aggs (one terms agg on the same field per zone) into one
+    key → {total,upload,download}_bytes list, ranked by the selected metric."""
+    merged: dict[str, dict] = {}
+    for agg_name in agg_names:
+        for b in aggs.get(agg_name, {}).get(inner_agg, {}).get("buckets", []):
+            slot = merged.setdefault(b["key"], {"total_bytes": 0, "upload_bytes": 0, "download_bytes": 0})
+            for k, v in bytes3_dict(b).items():
+                slot[k] += v
+    mk = metric_key(metric)
+    rows = [{"key": k, **v} for k, v in merged.items()]
+    rows.sort(key=lambda r: -r[mk])
+    return rows[:top_n]
+
+
 # ── Hybrid service dimension (flow.application.name + port fallback) ──
 # The "Service" breakdown groups on the AppID L7 name (100% present) rather than the
 # server port (89-97% present). Unclassified flows (app-0) re-expand to their server
 # port so the biggest internal talkers stay distinguishable. See
 # design_service_field_migration.md §4.
 
-def service_terms_agg(size: int = 40, port_size: int = 30) -> dict:
+def service_terms_agg(size: int = 40, port_size: int = 30, metric: str = "") -> dict:
     """Outer terms on flow.application.name, with a nested port breakdown used only to
     re-expand the unclassified buckets, plus a no-port remainder. Collapse the result
     with collapse_service_buckets()."""
     return {
-        "terms": {"field": "flow.application.name", "size": size, "order": BYTES_DESC},
+        "terms": {"field": "flow.application.name", "size": size, "order": bytes_order(metric)},
         "aggs": {
             **_bytes_sum(),
             "byport": {
-                "terms": {"field": "flow.server.l4.port.id", "size": port_size, "order": BYTES_DESC},
+                "terms": {"field": "flow.server.l4.port.id", "size": port_size, "order": bytes_order(metric)},
                 "aggs": _bytes_sum(),
             },
             "noport": {
@@ -200,13 +282,14 @@ def _bytes3(b: dict) -> tuple[int, int, int]:
     return (up + down, up, down)
 
 
-def collapse_service_buckets(app_buckets: list[dict], top_n: int = 20) -> list[dict]:
+def collapse_service_buckets(app_buckets: list[dict], top_n: int = 20, metric: str = "") -> list[dict]:
     """Collapse service_terms_agg() buckets to resolved services, byte-ranked.
 
     Every emitted key comes from resolve_service(), so the output matches the per-doc
     resolver exactly: classified apps pass through by name; app-0 explodes into its
     per-port children; the no-port unclassified remainder keeps its raw label.
-    Returns rows: {service_name, service_port(int|None), total/upload/download_bytes}.
+    Returns rows: {service_name, service_port(int|None), total/upload/download_bytes},
+    ranked by the selected metric (see metric_key).
     """
     merged: dict[str, dict] = {}
 
@@ -243,7 +326,8 @@ def collapse_service_buckets(app_buckets: list[dict], top_n: int = 20) -> list[d
         except (ValueError, TypeError):
             port = None
         rows.append({"service_name": name, "service_port": port, **v})
-    rows.sort(key=lambda r: -r["total_bytes"])
+    mk = metric_key(metric)
+    rows.sort(key=lambda r: -r[mk])
     return rows[:top_n]
 
 
@@ -253,7 +337,7 @@ def collapse_service_buckets(app_buckets: list[dict], top_n: int = 20) -> list[d
 # the unclassified docs) for the port fallbacks. Both are pinned to the global top-N
 # resolved set from resolve_top_services(), so every series has a value in every bucket.
 
-def resolve_top_services(app_buckets: list[dict], top_n: int) -> tuple[list[str], list[str], list, list[str]]:
+def resolve_top_services(app_buckets: list[dict], top_n: int, metric: str = "") -> tuple[list[str], list[str], list, list[str]]:
     """From service_terms_agg() buckets, pick the global top-N resolved services and
     split them into the keys the per-bucket query needs.
 
@@ -265,7 +349,7 @@ def resolve_top_services(app_buckets: list[dict], top_n: int) -> tuple[list[str]
                             case-preserved, for the by_port filter.
     The no-port unclassified remainder is not charted as its own series (never ranks).
     """
-    rows = collapse_service_buckets(app_buckets, top_n)
+    rows = collapse_service_buckets(app_buckets, top_n, metric)
     app_top = [r["service_name"] for r in rows
                if r["service_port"] is None and str(r["service_name"]).strip().lower() not in UNCLASSIFIED]
     port_top = [r["service_port"] for r in rows if r["service_port"] is not None]
@@ -298,15 +382,17 @@ def service_histogram_aggs(interval_str: str, app_top: list[str], port_top: list
     return {"date_histogram": {"field": "@timestamp", "fixed_interval": interval_str, "min_doc_count": 1}, "aggs": inner}
 
 
-def collapse_chart_bucket(bucket: dict) -> dict[str, float]:
-    """Reduce one service_histogram_aggs() date bucket to {resolved_service: bytes}."""
+def collapse_chart_bucket(bucket: dict, metric: str = "") -> dict[str, float]:
+    """Reduce one service_histogram_aggs() date bucket to {resolved_service: bytes} for the
+    selected metric (_bytes3 index: 0 total, 1 upload, 2 download)."""
+    idx = {"upload": 1, "download": 2}.get(metric, 0)
     svc: dict[str, float] = {}
     for b in bucket.get("by_app", {}).get("buckets", []):
-        v = _bytes3(b)[0]
+        v = _bytes3(b)[idx]
         if v > 0:
             svc[str(b["key"])] = svc.get(str(b["key"]), 0.0) + float(v)
     for pb in bucket.get("by_port", {}).get("ports", {}).get("buckets", []):
-        v = _bytes3(pb)[0]
+        v = _bytes3(pb)[idx]
         if v > 0:
             name = _port_to_service(pb["key"])
             svc[name] = svc.get(name, 0.0) + float(v)

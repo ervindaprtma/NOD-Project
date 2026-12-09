@@ -13,9 +13,9 @@ from opensearchpy import AsyncOpenSearch
 
 from app.opensearch.client import get_dc_client, get_drc_client
 from app.opensearch._common import (
-    FLOW_INDEX, _time_range, _multi_term, _multi_term_any, _bytes_sum, _service_filter, BYTES_DESC,
+    FLOW_INDEX, _time_range, _multi_term, _multi_term_any, _bytes_sum, _service_filter,
     service_terms_agg, collapse_service_buckets, resolve_service,
-    resolve_top_services, service_histogram_aggs, collapse_chart_bucket, _bool_query,
+    resolve_top_services, service_histogram_aggs, collapse_chart_bucket, bytes_order, bytes3_dict, _bool_query,
 )
 from app.opensearch.query import safe_search, composite_all_buckets, drop_partial_tail, spread_long_sessions, log_zero_bucket_anomaly
 
@@ -108,11 +108,12 @@ async def flow_summary(
     client_ip: str = "", server_ip: str = "", protocol: str = "",
     dst_port: int | list[int] | None = None, traffic_path: str = "all",
     ingress_interface: str = "",
-    egress_interface: str = "",
+    egress_interface: str = "", metric: str = "",
     exclude: dict | None = None,
 ) -> dict:
     if client is None:
         client = _get_client(site_name)
+    order = bytes_order(metric)  # re-ranks Top-N only; items keep true total/up/down
 
     body = {
         "size": 0,
@@ -121,25 +122,25 @@ async def flow_summary(
             "grand_total_upload": {"sum": {"field": "flow.client.bytes", "missing": 0}},
             "grand_total_download": {"sum": {"field": "flow.server.bytes", "missing": 0}},
             "session_count": {"cardinality": {"field": "flow.correlation_id"}},
-            "top_services": service_terms_agg(),
+            "top_services": service_terms_agg(metric=metric),
             "top_clients": {
-                "terms": {"field": "flow.client.ip.addr", "size": 20, "order": BYTES_DESC},
+                "terms": {"field": "flow.client.ip.addr", "size": 20, "order": order},
                 "aggs": _bytes_sum(),
             },
             "top_servers": {
-                "terms": {"field": "flow.server.ip.addr", "size": 20, "order": BYTES_DESC},
+                "terms": {"field": "flow.server.ip.addr", "size": 20, "order": order},
                 "aggs": _bytes_sum(),
             },
             "ingress_breakdown": {
-                "terms": {"field": "flow.in.netif.alias", "size": 10, "order": BYTES_DESC},
+                "terms": {"field": "flow.in.netif.alias", "size": 10, "order": order},
                 "aggs": _bytes_sum(),
             },
             "egress_breakdown": {
-                "terms": {"field": "flow.out.netif.alias", "size": 10, "order": BYTES_DESC},
+                "terms": {"field": "flow.out.netif.alias", "size": 10, "order": order},
                 "aggs": _bytes_sum(),
             },
             "protocol_dist": {
-                "terms": {"field": "l4.proto.name", "size": 10, "order": BYTES_DESC},
+                "terms": {"field": "l4.proto.name", "size": 10, "order": order},
                 "aggs": _bytes_sum(),
             },
         },
@@ -151,7 +152,7 @@ async def flow_summary(
     def _buckets(agg_name: str) -> list[dict]:
         return list(aggs.get(agg_name, {}).get("buckets", []))
 
-    service_rows = collapse_service_buckets(_buckets("top_services"))
+    service_rows = collapse_service_buckets(_buckets("top_services"), metric=metric)
     total_service_bytes = sum(r["total_bytes"] for r in service_rows) or 1
     duration_s = max((lte_ms - gte_ms) / 1000.0, 1.0)
 
@@ -165,33 +166,30 @@ async def flow_summary(
         "total_sessions": int(aggs.get("session_count", {}).get("value", 0)),
         "top_services": [
             {"service_name": r["service_name"], "service_port": r["service_port"],
-             "total_bytes": r["total_bytes"],
+             "total_bytes": r["total_bytes"], "upload_bytes": r["upload_bytes"],
+             "download_bytes": r["download_bytes"],
              "speed_mbps": (r["total_bytes"] * 8) / duration_s / 1_000_000,
              "percentage": round(r["total_bytes"] / total_service_bytes * 100, 2)}
             for r in service_rows
         ],
         "top_clients": [
-            {"ip": b["key"], "total_bytes": int(b["total_bytes"]["value"]),
-             "upload_bytes": int(b["upload_bytes"]["value"]),
-             "download_bytes": int(b["download_bytes"]["value"])}
+            {"ip": b["key"], **bytes3_dict(b)}
             for b in _buckets("top_clients")
         ],
         "top_servers": [
-            {"ip": b["key"], "total_bytes": int(b["total_bytes"]["value"]),
-             "upload_bytes": int(b["upload_bytes"]["value"]),
-             "download_bytes": int(b["download_bytes"]["value"]), "hostname": ""}
+            {"ip": b["key"], **bytes3_dict(b), "hostname": ""}
             for b in _buckets("top_servers")
         ],
         "ingress_breakdown": [
-            {"interface": b["key"], "total_bytes": int(b["total_bytes"]["value"])}
+            {"interface": b["key"], **bytes3_dict(b)}
             for b in _buckets("ingress_breakdown")
         ],
         "egress_breakdown": [
-            {"interface": b["key"], "total_bytes": int(b["total_bytes"]["value"])}
+            {"interface": b["key"], **bytes3_dict(b)}
             for b in _buckets("egress_breakdown")
         ],
         "protocol_dist": [
-            {"protocol": b["key"], "total_bytes": int(b["total_bytes"]["value"])}
+            {"protocol": b["key"], **bytes3_dict(b)}
             for b in _buckets("protocol_dist")
         ],
     }
@@ -207,7 +205,7 @@ async def flow_chart(
     site_name: str = "Site_FGT_Office", top_n: int = 20, bucket_seconds: int = 60,
     app_filter: str = "", client_ip: str = "", server_ip: str = "",
     protocol: str = "", dst_port: int | list[int] | None = None, traffic_path: str = "all",
-    ingress_interface: str = "", egress_interface: str = "",
+    ingress_interface: str = "", egress_interface: str = "", metric: str = "",
     exclude: dict | None = None,
 ) -> dict:
     if client is None:
@@ -233,10 +231,10 @@ async def flow_chart(
         "size": 0,
         "timeout": "115s",
         "query": _bool_query(base_filter, base_excl),
-        "aggs": {"top_services": service_terms_agg(size=min(top_n * 2, 50))},
+        "aggs": {"top_services": service_terms_agg(size=min(top_n * 2, 50), metric=metric)},
     })
     app_buckets = top_resp["aggregations"].get("top_services", {}).get("buckets", [])
-    charted_names, app_top, port_top, unclassified_labels = resolve_top_services(app_buckets, top_n)
+    charted_names, app_top, port_top, unclassified_labels = resolve_top_services(app_buckets, top_n, metric)
     if not charted_names:
         await log_zero_bucket_anomaly(client, base_filter, site_name=site_name,
             traffic_path=traffic_path, gte_ms=gte_ms, lte_ms=lte_ms, bucket_seconds=bucket_seconds,
@@ -258,7 +256,7 @@ async def flow_chart(
 
     bucket_svc: dict[int, dict[str, float]] = {}
     for bucket in buckets:
-        bucket_svc[int(bucket["key"])] = collapse_chart_bucket(bucket)
+        bucket_svc[int(bucket["key"])] = collapse_chart_bucket(bucket, metric)
 
     # Hybrid correction: re-spread long sessions across their active window (fixes the
     # session-close spike). Re-key on the resolved service so it lines up with the series.
@@ -268,7 +266,7 @@ async def flow_chart(
         bucket_svc, bucket_seconds, gte_ms, lte_ms,
         name_of=lambda s: resolve_service(s.get("flow.application.name"), s.get("flow.server.l4.port.id")),
         source_fields=["flow.application.name", "flow.server.l4.port.id"],
-        must_not=base_excl,
+        must_not=base_excl, metric=metric,
     )
 
     all_service_bytes: dict[str, float] = {}

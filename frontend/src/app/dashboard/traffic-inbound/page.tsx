@@ -18,7 +18,11 @@ import type {
 } from "@/types";
 import { DegradedBanner } from "@/components/panels/DegradedBanner";
 import TimeRangePicker, { type CustomTimeRange } from "@/components/panels/TimeRangePicker";
-import { TagFilterField, splitChips } from "@/components/TagFilterField";
+import { TagFilterField, splitChips, withChip } from "@/components/TagFilterField";
+import { useFilterContextMenu, ipTargets, type FilterTarget } from "@/components/FilterContextMenu";
+import {
+  ByteViewToggle, BYTE_VIEW_SUFFIX, metricQS, pickBytes, pickRowBytes, topRowsByView, type ByteView,
+} from "@/components/panels/ByteViewToggle";
 
 import { AreaChart } from "@/components/charts/AreaChart";
 import { ChartHeader } from "@/components/charts/ChartHeader";
@@ -41,15 +45,29 @@ interface FilterState {
   src_as_org: string[];
   ingress_interface: string[];
   egress_interface: string[];
+  src_country: string[];
 }
 
-const defaultFilters: FilterState = { application: [], client_ip: [], server_ip: [], protocol: [], dst_port: [], src_as_org: [], ingress_interface: [], egress_interface: [] };
+const defaultFilters: FilterState = { application: [], client_ip: [], server_ip: [], protocol: [], dst_port: [], src_as_org: [], ingress_interface: [], egress_interface: [], src_country: [] };
+
+// Filter panel labels — also the right-click menu's "Filter <label>" text.
+const FILTER_LABELS: Record<keyof FilterState, string> = {
+  application: "Application", client_ip: "Client IP", server_ip: "Server IP", protocol: "Protocol",
+  dst_port: "Dst Port", src_as_org: "Source AS", ingress_interface: "Ingress Interface",
+  egress_interface: "Egress Interface", src_country: "Source Country",
+};
+
+/** Right-click target for one filter field. */
+function ft(field: keyof FilterState, value: string): FilterTarget[] {
+  return [{ field, label: FILTER_LABELS[field], value }];
+}
 
 function countActiveFilters(f: FilterState): number {
   let n = 0;
   if (f.application.length > 0) n++; if (f.client_ip.length > 0) n++; if (f.server_ip.length > 0) n++;
   if (f.protocol.length > 0) n++; if (f.dst_port.length > 0) n++; if (f.src_as_org.length > 0) n++;
   if (f.ingress_interface.length > 0) n++; if (f.egress_interface.length > 0) n++;
+  if (f.src_country.length > 0) n++;
   return n;
 }
 
@@ -75,6 +93,7 @@ export default function TrafficInboundPage() {
   const [filters, setFilters] = useState<FilterState>(defaultFilters);
   const [draftFilters, setDraftFilters] = useState<FilterState>(defaultFilters);
   const [showFilters, setShowFilters] = useState(false);
+  const [byteView, setByteView] = useState<ByteView>("total");
 
   const token = typeof window !== "undefined" ? getAccessToken() : null;
   const [currentGteMs, setCurrentGteMs] = useState(defaultRange.gte_ms);
@@ -115,13 +134,14 @@ export default function TrafficInboundPage() {
     push("src_as_org", filters.src_as_org);
     push("ingress_interface", filters.ingress_interface);
     push("egress_interface", filters.egress_interface);
+    push("src_country", filters.src_country);
     return parts.length > 0 ? "&" + parts.join("&") : "";
   }, [filters]);
 
   const summaryKey = token
-    ? `/api/v1/traffic-inbound/summary?site_name=${siteName}&gte_ms=${currentGteMs}&lte_ms=${currentLteMs}${filterQS}` : null;
+    ? `/api/v1/traffic-inbound/summary?site_name=${siteName}&gte_ms=${currentGteMs}&lte_ms=${currentLteMs}${filterQS}${metricQS(byteView)}` : null;
   const chartKey = token
-    ? `/api/v1/traffic-inbound/chart?site_name=${siteName}&gte_ms=${currentGteMs}&lte_ms=${currentLteMs}&bucket_seconds=${bucketSeconds}${filterQS}` : null;
+    ? `/api/v1/traffic-inbound/chart?site_name=${siteName}&gte_ms=${currentGteMs}&lte_ms=${currentLteMs}&bucket_seconds=${bucketSeconds}${filterQS}${metricQS(byteView)}` : null;
   const tableKey = token
     ? `/api/v1/traffic-inbound/table?site_name=${siteName}&gte_ms=${currentGteMs}&lte_ms=${currentLteMs}${filterQS}` : null;
   const sankeyUploadKey = token
@@ -196,6 +216,15 @@ export default function TrafficInboundPage() {
   function applyFilters() { setFilters({ ...draftFilters }); }
   function resetFilters() { setDraftFilters(defaultFilters); setFilters(defaultFilters); }
 
+  // Right-click a listed value → applied at once and mirrored into the panel draft.
+  function addFilter(field: string, value: string, exclude: boolean) {
+    const k = field as keyof FilterState;
+    setFilters((f) => ({ ...f, [k]: withChip(f[k], value, exclude) }));
+    setDraftFilters((f) => ({ ...f, [k]: withChip(f[k], value, exclude) }));
+  }
+  const filterMenu = useFilterContextMenu(addFilter);
+  const bv = (x: Parameters<typeof pickBytes>[0]) => pickBytes(x, byteView);
+
   const activeFilterCount = countActiveFilters(filters);
 
   return (
@@ -257,6 +286,7 @@ export default function TrafficInboundPage() {
               <TagFilterField label="Source AS" values={draftFilters.src_as_org} onChange={(v) => setDraftFilters({ ...draftFilters, src_as_org: v })} />
               <TagFilterField label="Ingress Interface" values={draftFilters.ingress_interface} onChange={(v) => setDraftFilters({ ...draftFilters, ingress_interface: v })} mono />
               <TagFilterField label="Egress Interface" values={draftFilters.egress_interface} onChange={(v) => setDraftFilters({ ...draftFilters, egress_interface: v })} mono />
+              <TagFilterField label={FILTER_LABELS.src_country} values={draftFilters.src_country} onChange={(v) => setDraftFilters({ ...draftFilters, src_country: v })} />
             </div>
             <div className="flex items-center gap-2 mt-3">
               <button onClick={applyFilters} className="px-4 py-1.5 text-xs font-medium bg-primary text-primary-foreground rounded-md hover:bg-primary/90 transition-colors">Apply</button>
@@ -276,6 +306,9 @@ export default function TrafficInboundPage() {
           <TabsTrigger value="sankey" className={TAB_TRIGGER_CLASS}>Sankey Diagram</TabsTrigger>
         </TabsList>
         <TabsContent value="overview">
+            <div className="flex justify-end mb-4">
+              <ByteViewToggle value={byteView} onChange={setByteView} />
+            </div>
             {!summaryLoading && !chartLoading && !tableLoading && !hasError && !summary && (
               <div className="p-4 rounded-lg bg-amber-50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-sm">
                 No traffic inbound data returned for {SITE_LABELS[siteName] || siteName}.
@@ -284,40 +317,40 @@ export default function TrafficInboundPage() {
 
             {/* ═══ ROW 1 — 2 Wide Cards ═══ */}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-6">
-              <RankedCard title="Top Services" loading={summaryLoading} error={!!summaryError}
-                items={(summary?.top_services || []).filter(s => s.service_name !== "Port-0").slice(0, 10).map(s => ({ name: s.service_name, value: s.total_bytes }))} color="blue" wide />
-              <RankedCard title="Top AS Client" loading={summaryLoading} error={!!summaryError}
-                items={(summary?.top_src_as_org || []).slice(0, 10).map(o => ({ name: o.org_name, value: o.total_bytes }))} color="emerald" wide />
+              <RankedCard onFilter={filterMenu.open} title="Top Services" loading={summaryLoading} error={!!summaryError}
+                items={(summary?.top_services || []).filter(s => s.service_name !== "Port-0").slice(0, 10).map(s => ({ name: s.service_name, value: bv(s), targets: ft("application", s.service_name) }))} color="blue" wide />
+              <RankedCard onFilter={filterMenu.open} title="Top AS Client" loading={summaryLoading} error={!!summaryError}
+                items={(summary?.top_src_as_org || []).slice(0, 10).map(o => ({ name: o.org_name, value: bv(o), targets: ft("src_as_org", o.org_name) }))} color="emerald" wide />
             </div>
 
             {/* ═══ ROW 2 — 3 Medium Cards ═══ */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 mb-6">
-              <RankedCard title="Top Client IPs" loading={summaryLoading} error={!!summaryError}
-                items={(summary?.top_clients || []).slice(0, 10).map(c => ({ name: c.ip, value: c.total_bytes, mono: true }))} color="violet" />
-              <RankedCard title="Top Server IPs" loading={summaryLoading} error={!!summaryError}
-                items={(summary?.top_servers || []).slice(0, 10).map(s => ({ name: s.ip + (s.hostname ? ` (${s.hostname})` : ""), value: s.total_bytes, mono: true }))} color="pink" />
-              <RankedCard title="Top Countries Client" loading={summaryLoading} error={!!summaryError}
-                items={(summary?.top_src_as_country || []).slice(0, 10).map(c => ({ name: `${flagEmoji(c.flag_code)} ${c.country}`, value: c.total_bytes }))} color="indigo" />
+              <RankedCard onFilter={filterMenu.open} title="Top Client IPs" loading={summaryLoading} error={!!summaryError}
+                items={(summary?.top_clients || []).slice(0, 10).map(c => ({ name: c.ip, value: bv(c), mono: true, targets: ipTargets(c.ip, "client_ip") }))} color="violet" />
+              <RankedCard onFilter={filterMenu.open} title="Top Server IPs" loading={summaryLoading} error={!!summaryError}
+                items={(summary?.top_servers || []).slice(0, 10).map(s => ({ name: s.ip + (s.hostname ? ` (${s.hostname})` : ""), value: bv(s), mono: true, targets: ipTargets(s.ip, "server_ip") }))} color="pink" />
+              <RankedCard onFilter={filterMenu.open} title="Top Countries Client" loading={summaryLoading} error={!!summaryError}
+                items={(summary?.top_src_as_country || []).slice(0, 10).map(c => ({ name: `${flagEmoji(c.flag_code)} ${c.country}`, value: bv(c), targets: ft("src_country", c.country) }))} color="indigo" />
             </div>
 
             {/* ═══ ROW 3 — Ingress + Egress ═══ */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-6">
-              <RankedCard title="Ingress Interfaces" loading={summaryLoading} error={!!summaryError}
-                items={(summary?.ingress_breakdown || []).slice(0, 10).map(e => ({ name: e.interface, value: e.total_bytes, mono: true }))} color="emerald" />
-              <RankedCard title="Egress Interfaces" loading={summaryLoading} error={!!summaryError}
-                items={(summary?.egress_breakdown || []).slice(0, 10).map(e => ({ name: e.interface, value: e.total_bytes, mono: true }))} color="orange" />
+              <RankedCard onFilter={filterMenu.open} title="Ingress Interfaces" loading={summaryLoading} error={!!summaryError}
+                items={(summary?.ingress_breakdown || []).slice(0, 10).map(e => ({ name: e.interface, value: bv(e), mono: true, targets: ft("ingress_interface", e.interface) }))} color="emerald" />
+              <RankedCard onFilter={filterMenu.open} title="Egress Interfaces" loading={summaryLoading} error={!!summaryError}
+                items={(summary?.egress_breakdown || []).slice(0, 10).map(e => ({ name: e.interface, value: bv(e), mono: true, targets: ft("egress_interface", e.interface) }))} color="orange" />
             </div>
 
             {/* ═══ ROW 4 — Protocol ═══ */}
             <div className="mb-6">
-              <RankedCard title="Protocol Distribution" loading={summaryLoading} error={!!summaryError}
-                items={(summary?.protocol_dist || []).map(p => ({ name: p.protocol, value: p.total_bytes }))} color="cyan" wide />
+              <RankedCard onFilter={filterMenu.open} title="Protocol Distribution" loading={summaryLoading} error={!!summaryError}
+                items={(summary?.protocol_dist || []).map(p => ({ name: p.protocol, value: bv(p), targets: ft("protocol", p.protocol) }))} color="cyan" wide />
             </div>
 
             {/* ═══ ROW 5 — Charts ═══ */}
             <div className="space-y-4 mb-6">
               <div className="bg-card border border-border/60 dark:border-border/40 rounded-lg shadow-sm dark:shadow-none dark:ring-1 dark:ring-white/20 p-6">
-                <ChartHeader title="Total Throughput Over Time (up + down)" isZoomed={isZoomed} onReset={resetZoom} />
+                <ChartHeader title={`Total Throughput Over Time (${BYTE_VIEW_SUFFIX[byteView]})`} isZoomed={isZoomed} onReset={resetZoom} />
                 {chartLoading ? <SkeletonChart /> : chartError ? <ErrorText />
                   : throughputTimeline.length > 0 ? (
                     <AreaChart data={throughputTimeline} categories={["mbps"]} index="timestamp"
@@ -327,7 +360,7 @@ export default function TrafficInboundPage() {
                   ) : <EmptyState message="No throughput timeline data" />}
               </div>
               <div className="bg-card border border-border/60 dark:border-border/40 rounded-lg shadow-sm dark:shadow-none dark:ring-1 dark:ring-white/20 p-6">
-                <ChartHeader title={`Service Throughput — ${bucketSeconds}s Buckets (up + down)`} isZoomed={isZoomed} onReset={resetZoom} />
+                <ChartHeader title={`Service Throughput — ${bucketSeconds}s Buckets (${BYTE_VIEW_SUFFIX[byteView]})`} isZoomed={isZoomed} onReset={resetZoom} />
                 {chartLoading ? <SkeletonChart /> : chartError ? <ErrorText /> : chart?.chart_data?.length ? (
                   <StackedBarChart data={(() => { const divSec = chart.bucket_seconds || bucketSeconds; let p: number | null = null; return chart.chart_data.map((row) => { const ms = typeof row.timestampMs === "number" ? row.timestampMs : (row.timestamp ? new Date(row.timestamp).getTime() : 0); const entry: Record<string, any> = { timestamp: ms ? formatBucketLabelWIB(ms, p) : row.timestamp, tsMs: ms }; p = ms || p; for (const svc of chart.service_names || []) { entry[svc] = parseFloat(((Number(row[svc]) || 0) * 8 / divSec / 1_000_000).toFixed(2)); } return entry; }); })()} serviceNames={chart.service_names || []} onRangeSelect={applyBrushRange} bucketMs={(chart?.bucket_seconds || bucketSeconds) * 1000} />
                 ) : <EmptyState message="No service throughput data" />}
@@ -340,7 +373,7 @@ export default function TrafficInboundPage() {
               {tableLoading ? (
                 <div className="space-y-2">{[1, 2, 3, 4, 5].map((i) => <div key={i} className="h-8 bg-muted rounded animate-pulse" />)}</div>
               ) : tableError ? <ErrorText />
-                : table?.records?.length ? <FlowRecordsTable records={table.records.slice(0, 25)} />
+                : table?.records?.length ? <FlowRecordsTable records={topRowsByView(table.records, byteView, 25)} view={byteView} onFilter={filterMenu.open} />
                 : <EmptyState message="No flow records found" />}
             </div>
         </TabsContent>
@@ -359,6 +392,8 @@ export default function TrafficInboundPage() {
             </div>
         </TabsContent>
       </Tabs>
+
+      {filterMenu.menu}
 
       <TimeRangePicker isOpen={showCustomPicker} onApply={handleCustomApply} onCancel={() => setShowCustomPicker(false)} initialGteMs={gteMs} initialLteMs={lteMs} />
     </div>
@@ -458,9 +493,9 @@ const RANK_COLORS: Record<string, { bg: string; bar: string; text: string }> = {
   orange: { bg: "bg-orange-50 dark:bg-orange-950/20", bar: "bg-orange-500", text: "text-orange-700 dark:text-orange-300" },
 };
 
-interface RankedItem { name: string; value: number; mono?: boolean; }
+interface RankedItem { name: string; value: number; mono?: boolean; targets?: FilterTarget[]; }
 
-function RankedCard({ title, loading, error, items, color, wide }: { title: string; loading: boolean; error: boolean; items: RankedItem[]; color: string; wide?: boolean }) {
+function RankedCard({ title, loading, error, items, color, wide, onFilter }: { title: string; loading: boolean; error: boolean; items: RankedItem[]; color: string; wide?: boolean; onFilter?: (e: React.MouseEvent, targets: FilterTarget[]) => void }) {
   const c = RANK_COLORS[color] || RANK_COLORS.blue;
   const maxVal = items.length > 0 ? items[0].value : 1;
   const CARD_CLS = "bg-card border border-border/60 dark:border-border/40 rounded-lg shadow-sm dark:shadow-none dark:ring-1 dark:ring-white/20 p-6";
@@ -473,7 +508,8 @@ function RankedCard({ title, loading, error, items, color, wide }: { title: stri
             {items.slice(0, 10).map((item, i) => {
               const pct = Math.max(2, (item.value / maxVal) * 100);
               return (
-                <div key={i} className="flex items-center gap-2 text-xs">
+                <div key={i} className={cn("flex items-center gap-2 text-xs", item.targets && onFilter && "cursor-context-menu")}
+                  onContextMenu={item.targets && onFilter ? (e) => onFilter(e, item.targets!) : undefined}>
                   <span className="w-5 text-right text-muted-foreground shrink-0">{i + 1}</span>
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center justify-between mb-0.5">
@@ -495,18 +531,18 @@ function EmptyState({ message }: { message?: string }) {
   return <div className="flex flex-col items-center justify-center py-8 text-muted-foreground"><svg xmlns="http://www.w3.org/2000/svg" className="h-8 w-8 mb-2 opacity-40" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}><path strokeLinecap="round" strokeLinejoin="round" d="M20 13V6a2 2 0 00-2-2H6a2 2 0 00-2 2v7m16 0v5a2 2 0 01-2 2H6a2 2 0 01-2-2v-5m16 0h-2.586a1 1 0 00-.707.293l-2.414 2.414a1 1 0 01-.707.293h-3.172a1 1 0 01-.707-.293l-2.414-2.414A1 1 0 006.586 13H4" /></svg><p className="text-xs text-center">{message || "No data available"}</p></div>;
 }
 
-function FlowRecordsTable({ records }: { records: TrafficInboundTableRecord[] }) {
+function FlowRecordsTable({ records, view, onFilter }: { records: TrafficInboundTableRecord[]; view: ByteView; onFilter: (e: React.MouseEvent, targets: FilterTarget[]) => void }) {
   return (
     <div className="overflow-x-auto">
       <table className="w-full text-xs">
-        <thead><tr className="border-b text-muted-foreground text-left"><th className="py-2 pr-3 font-medium">Client IP</th><th className="py-2 pr-3 font-medium">Server IP</th><th className="py-2 pr-3 font-medium">Service</th><th className="py-2 pr-3 font-medium text-right">Bytes</th><th className="py-2 pr-3 font-medium text-right">Packets</th><th className="py-2 font-medium text-right">Sessions</th></tr></thead>
+        <thead><tr className="border-b text-muted-foreground text-left"><th className="py-2 pr-3 font-medium">Client IP</th><th className="py-2 pr-3 font-medium">Server IP</th><th className="py-2 pr-3 font-medium">Service</th><th className="py-2 pr-3 font-medium text-right">{view === "upload" ? "Upload" : view === "download" ? "Download" : "Bytes"}</th><th className="py-2 pr-3 font-medium text-right">Packets</th><th className="py-2 font-medium text-right">Sessions</th></tr></thead>
         <tbody>
           {records.map((r, i) => (
             <tr key={i} className="border-b border-muted/50 last:border-0 hover:bg-muted/30 transition-colors">
-              <td className="py-1.5 pr-3 font-mono text-[11px]">{r.client_ip}</td>
-              <td className="py-1.5 pr-3 font-mono text-[11px]">{r.server_ip}</td>
-              <td className="py-1.5 pr-3 truncate max-w-[150px]">{r.service}</td>
-              <td className="py-1.5 pr-3 text-right whitespace-nowrap">{formatBytes(r.bytes)}</td>
+              <td className="py-1.5 pr-3 font-mono text-[11px] cursor-context-menu" onContextMenu={(e) => onFilter(e, ipTargets(r.client_ip, "client_ip"))}>{r.client_ip}</td>
+              <td className="py-1.5 pr-3 font-mono text-[11px] cursor-context-menu" onContextMenu={(e) => onFilter(e, ipTargets(r.server_ip, "server_ip"))}>{r.server_ip}</td>
+              <td className="py-1.5 pr-3 truncate max-w-[150px] cursor-context-menu" onContextMenu={(e) => onFilter(e, ft("application", r.service))}>{r.service}</td>
+              <td className="py-1.5 pr-3 text-right whitespace-nowrap">{formatBytes(pickRowBytes(r, view))}</td>
               <td className="py-1.5 pr-3 text-right whitespace-nowrap">{r.packets.toLocaleString()}</td>
               <td className="py-1.5 text-right whitespace-nowrap">{r.sessions.toLocaleString()}</td>
             </tr>
