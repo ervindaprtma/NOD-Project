@@ -537,7 +537,7 @@ def analyze_run(hops: list[dict], reached: Optional[bool]) -> dict:
 
 def _slow_reply(hops: list[dict], i: int, later: list[int]) -> bool:
     avg = hops[i].get("avg_ms")
-    later_avgs = [hops[j].get("avg_ms") for j in later if hops[j].get("avg_ms") is not None]
+    later_avgs: list[float] = [a for j in later if (a := hops[j].get("avg_ms")) is not None]
     return avg is not None and bool(later_avgs) and avg - max(later_avgs) > _SLOW_REPLY_MS
 
 
