@@ -132,6 +132,12 @@ export default function TimeRangePicker({
 
         <div className="flex gap-2 justify-end">
           <button
+            onClick={() => { setFromStr(""); setToStr(""); setError(""); }}
+            className="mr-auto px-3 py-1.5 text-xs text-muted-foreground border rounded-md hover:bg-muted hover:text-foreground"
+          >
+            Clear
+          </button>
+          <button
             onClick={onCancel}
             className="px-3 py-1.5 text-xs border rounded-md hover:bg-muted"
           >

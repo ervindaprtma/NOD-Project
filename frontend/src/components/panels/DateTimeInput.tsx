@@ -6,7 +6,7 @@ import { cn } from "@/lib/utils";
 /**
  * 24h "dd-mm-yyyy HH:mm" date/time field. Replaces <input type="datetime-local">, whose display
  * (AM/PM, mm/dd/yyyy) follows the browser locale and cannot be set from code.
- * Pick from the 📅 popover (calendar + hour + minute) or type into the field.
+ * Pick from the 📅 popover (calendar + scrollable 00-23 hour / 00-59 minute columns) or type into the field.
  * `value` / `onChange` keep the datetime-local string "yyyy-mm-ddTHH:mm" (local time), so callers
  * parse it exactly as before; an incomplete or invalid typed entry emits "".
  */
@@ -37,7 +37,6 @@ const fromParts = (y: number, mo: number, d: number, h: number, mi: number) =>
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const WEEKDAYS = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
-const SELECT = "px-1.5 py-1 text-xs rounded-md border border-border bg-background tabular-nums";
 
 interface DateTimeInputProps {
   value: string;
@@ -108,6 +107,8 @@ function PickerPopover({ value, onPick, onClose }: {
   const [view, setView] = useState(() => ({ y: cur?.y ?? now.getFullYear(), mo: cur?.mo ?? now.getMonth() }));
   const h = cur?.h ?? now.getHours();
   const mi = cur?.mi ?? now.getMinutes();
+  // Changing only the time keeps the picked day (or today when nothing is picked yet).
+  const day = cur ?? { y: now.getFullYear(), mo: now.getMonth(), d: now.getDate() };
 
   // Monday-first grid for the month in view.
   const first = new Date(view.y, view.mo, 1);
@@ -122,52 +123,45 @@ function PickerPopover({ value, onPick, onClose }: {
   const isToday = (d: number) => now.getFullYear() === view.y && now.getMonth() === view.mo && now.getDate() === d;
 
   return (
-    <div className="absolute left-0 top-full mt-1 z-[80] w-60 rounded-md border border-border bg-card shadow-lg p-2 text-xs">
-      <div className="flex items-center justify-between mb-1">
-        <button type="button" onClick={() => shift(-1)} className="px-2 py-0.5 rounded hover:bg-muted" aria-label="Previous month">‹</button>
-        <span className="font-medium">{MONTHS[view.mo]} {view.y}</span>
-        <button type="button" onClick={() => shift(1)} className="px-2 py-0.5 rounded hover:bg-muted" aria-label="Next month">›</button>
+    <div className="absolute left-0 top-full mt-1 z-[80] w-[18.5rem] rounded-md border border-border bg-card shadow-lg p-2 text-xs">
+      <div className="flex gap-2">
+        <div className="flex-1 min-w-0">
+          <div className="flex items-center justify-between mb-1">
+            <button type="button" onClick={() => shift(-1)} className="px-2 py-0.5 rounded hover:bg-muted" aria-label="Previous month">‹</button>
+            <span className="font-medium">{MONTHS[view.mo]} {view.y}</span>
+            <button type="button" onClick={() => shift(1)} className="px-2 py-0.5 rounded hover:bg-muted" aria-label="Next month">›</button>
+          </div>
+          <div className="grid grid-cols-7 gap-0.5 text-center">
+            {WEEKDAYS.map((w) => <span key={w} className="text-[10px] text-muted-foreground py-0.5">{w}</span>)}
+            {cells.map((d, i) => d == null ? <span key={`e${i}`} /> : (
+              <button
+                key={d}
+                type="button"
+                onClick={() => onPick(fromParts(view.y, view.mo, d, h, mi))}
+                className={cn(
+                  "h-7 rounded tabular-nums transition-colors",
+                  isSel(d) ? "bg-primary text-primary-foreground" : "hover:bg-muted",
+                  !isSel(d) && isToday(d) && "ring-1 ring-primary/50",
+                )}
+              >
+                {d}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="flex flex-col border-l border-border pl-2">
+          <span className="text-center text-muted-foreground mb-1">Time</span>
+          <div className="flex gap-1">
+            <TimeColumn label="Hour" count={24} value={h} onPick={(v) => onPick(fromParts(day.y, day.mo, day.d, v, mi))} />
+            <TimeColumn label="Minute" count={60} value={mi} onPick={(v) => onPick(fromParts(day.y, day.mo, day.d, h, v))} />
+          </div>
+        </div>
       </div>
-      <div className="grid grid-cols-7 gap-0.5 text-center">
-        {WEEKDAYS.map((w) => <span key={w} className="text-[10px] text-muted-foreground py-0.5">{w}</span>)}
-        {cells.map((d, i) => d == null ? <span key={`e${i}`} /> : (
-          <button
-            key={d}
-            type="button"
-            onClick={() => onPick(fromParts(view.y, view.mo, d, h, mi))}
-            className={cn(
-              "h-7 rounded tabular-nums transition-colors",
-              isSel(d) ? "bg-primary text-primary-foreground" : "hover:bg-muted",
-              !isSel(d) && isToday(d) && "ring-1 ring-primary/50",
-            )}
-          >
-            {d}
-          </button>
-        ))}
-      </div>
-      <div className="flex items-center gap-1.5 mt-2 pt-2 border-t border-border">
-        <span className="text-muted-foreground">Time</span>
-        <select
-          value={h}
-          aria-label="Hour"
-          onChange={(e) => onPick(fromParts(cur?.y ?? view.y, cur?.mo ?? view.mo, cur?.d ?? now.getDate(), +e.target.value, mi))}
-          className={SELECT}
-        >
-          {Array.from({ length: 24 }, (_, i) => <option key={i} value={i}>{pad(i)}</option>)}
-        </select>
-        <span>:</span>
-        <select
-          value={mi}
-          aria-label="Minute"
-          onChange={(e) => onPick(fromParts(cur?.y ?? view.y, cur?.mo ?? view.mo, cur?.d ?? now.getDate(), h, +e.target.value))}
-          className={SELECT}
-        >
-          {Array.from({ length: 60 }, (_, i) => <option key={i} value={i}>{pad(i)}</option>)}
-        </select>
+      <div className="flex items-center justify-end gap-1.5 mt-2 pt-2 border-t border-border">
         <button
           type="button"
           onClick={() => onPick(fromParts(now.getFullYear(), now.getMonth(), now.getDate(), now.getHours(), now.getMinutes()))}
-          className="ml-auto px-2 py-1 rounded border border-border hover:bg-muted"
+          className="px-2 py-1 rounded border border-border hover:bg-muted"
         >
           Now
         </button>
@@ -175,6 +169,48 @@ function PickerPopover({ value, onPick, onClose }: {
           OK
         </button>
       </div>
+    </div>
+  );
+}
+
+/** Scrollable 00..count-1 column; the selected entry is scrolled into view when it changes. */
+function TimeColumn({ label, count, value, onPick }: {
+  label: string;
+  count: number;
+  value: number;
+  onPick: (v: number) => void;
+}) {
+  const listRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const list = listRef.current;
+    const sel = list?.querySelector<HTMLElement>(`[data-v="${value}"]`);
+    if (list && sel) list.scrollTop = sel.offsetTop - list.clientHeight / 2 + sel.clientHeight / 2;
+  }, [value]);
+
+  return (
+    <div
+      ref={listRef}
+      role="listbox"
+      aria-label={label}
+      className="relative h-52 w-10 overflow-y-auto overscroll-contain rounded border border-border"
+    >
+      {Array.from({ length: count }, (_, i) => (
+        <button
+          key={i}
+          type="button"
+          role="option"
+          aria-selected={i === value}
+          data-v={i}
+          onClick={() => onPick(i)}
+          className={cn(
+            "block w-full py-1 text-center tabular-nums transition-colors",
+            i === value ? "bg-primary text-primary-foreground" : "hover:bg-muted",
+          )}
+        >
+          {pad(i)}
+        </button>
+      ))}
     </div>
   );
 }
