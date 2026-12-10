@@ -333,8 +333,8 @@ def generate_docx_report(context: dict[str, Any], output_path: Path) -> Path:
                     s.get("site", "—"),
                     s.get("link", "—"),
                     s.get("link_type", "—"),
-                    f"{s.get('avg_latency', 0):.1f}",
-                    f"{s.get('avg_jitter', 0):.1f}",
+                    f"{s.get('avg_latency', 0):.2f}",
+                    f"{s.get('avg_jitter', 0):.2f}",
                     f"{s.get('avg_packet_loss', 0):.2f}",
                     s.get("sla_compliance", "—"),
                 ])
@@ -451,6 +451,70 @@ def generate_docx_report(context: dict[str, Any], output_path: Path) -> Path:
         doc.add_paragraph(
             "In/Out are the current throughput (snapshot at generation time), not an average over the report period."
         ).paragraph_format.space_after = Pt(6)
+
+    # ── R-12: Path Quality (MTR) ──────────────────────────────────
+    mq = rd.get("mtr_path_quality", {})
+    if mq.get("paths"):
+        on = set(context.get("active_sections") or
+                 ["summary", "stability", "steering", "outages", "change_log", "hotspots"])
+        pct = lambda v: f"{v:.2f}%" if isinstance(v, (int, float)) else "—"  # noqa: E731
+        msf = lambda v: f"{v:.2f} ms" if isinstance(v, (int, float)) else "—"  # noqa: E731
+        paths = mq["paths"]
+        sm = mq.get("summary", {})
+        _add_heading_styled(doc, "Path Quality (MTR)", level=2)
+        _add_kpi(doc, "Paths", str(sm.get("paths", 0)), "curated MTR paths")
+        _add_kpi(doc, "Avg reachability", pct(sm.get("avg_reachability_pct")), "runs reaching the target")
+        _add_kpi(doc, "Path changes", str(sm.get("changes", 0)), "confirmed, ECMP ignored")
+        _add_kpi(doc, "Outages", str(sm.get("outages", 0)), "unreachable periods")
+        if "summary" in on:
+            _add_heading_styled(doc, "Executive Summary", level=3)
+            _add_data_table(doc, ["Path", "Source → Target", "Probe", "Runs", "Reachability", "Avg", "p95", "Loss"], [[
+                p["name"], f"{p['source']} → {p['target']}", p["probe"], str(p["samples"]),
+                pct(p["reachability_pct"]), msf(p["avg_ms"]), msf(p["p95_ms"]), pct(p["loss_pct"]),
+            ] for p in paths], col_widths=[1.3, 1.5, 0.7, 0.5, 0.8, 0.7, 0.7, 0.6])
+        if "stability" in on:
+            _add_heading_styled(doc, "Path Stability", level=3)
+            _add_data_table(doc, ["Path", "Variants", "Changes", "AS changes", "Flapping", "Flapping time"], [[
+                p["name"], str(p["variants"]), str(p["changes"]), str(p["as_changes"]),
+                str(p["flap_periods"]), p["flap_time"],
+            ] for p in paths], col_widths=[1.6, 0.8, 0.8, 0.8, 0.8, 1.0])
+        if "steering" in on:
+            _add_heading_styled(doc, "SD-WAN Steering", level=3)
+            _add_data_table(doc, ["Path", "Expected ISP", "On expected", "Other ISP runs", "Uplink changes", "Egress filtered", "Uplinks"], [[
+                p["name"], p["expect_isp"] or "—", pct(p["expected_pct"]),
+                str(p["other_runs"]) if p["other_runs"] is not None else "—",
+                str(p["uplink_changes"]), str(p["egress_filtered"]), p["uplinks"],
+            ] for p in paths], col_widths=[1.3, 0.8, 0.8, 0.8, 0.8, 0.8, 1.3])
+        if "outages" in on:
+            _add_heading_styled(doc, "Unreachable Periods", level=3)
+            rows = [[p["name"], o["start"], o["end"], o["duration"], str(o["runs"]), o["break_point"]]
+                    for p in paths for o in p["outages"]]
+            if rows:
+                _add_data_table(doc, ["Path", "Start", "End", "Duration", "Runs", "Breaks after"], rows,
+                                col_widths=[1.3, 1.1, 1.1, 0.7, 0.5, 1.8])
+            else:
+                doc.add_paragraph("No unreachable periods (2+ consecutive failed runs) in the selected range.")
+        if "change_log" in on:
+            _add_heading_styled(doc, "Change Log", level=3)
+            if mq.get("changes"):
+                _add_data_table(doc, ["Confirmed", "Path", "From → To", "Hop", "AS change", "Uplink change", "Lasted"], [[
+                    c["time"], c["path"], f"{c['from_path']}\n→ {c['to_path']}", str(c["diverge_hop"]),
+                    c["as_change"], c["uplink_change"], c["lasted"],
+                ] for c in mq["changes"]], col_widths=[1.0, 1.0, 2.2, 0.4, 0.9, 0.8, 0.8])
+            else:
+                doc.add_paragraph("No confirmed path changes in the selected range.")
+        if "hotspots" in on:
+            for title, key in (("Target hops with loss (real end-to-end loss)", "hotspots_target"),
+                               ("Middle hops with loss (informational)", "hotspots_middle")):
+                _add_heading_styled(doc, title, level=3)
+                hs = mq.get(key) or []
+                if hs:
+                    _add_data_table(doc, ["Hop IP", "ASN / Org", "Network", "Runs", "Avg loss", "Worst", "Paths"], [[
+                        h["ip"], f"{h['asn'] or '—'}{' · ' + h['as_org'] if h['as_org'] else ''}", h["net"] or "—",
+                        str(h["runs"]), pct(h["avg_loss"]), pct(h["worst_loss"]), ", ".join(h["paths"]),
+                    ] for h in hs], col_widths=[1.1, 1.4, 0.8, 0.5, 0.7, 0.6, 1.5])
+                else:
+                    doc.add_paragraph("None.")
 
     # ── Footer (timestamp) ────────────────────────────────────────
     doc.add_paragraph("")  # spacer

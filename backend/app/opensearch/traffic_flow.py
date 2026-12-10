@@ -13,7 +13,7 @@ from opensearchpy import AsyncOpenSearch
 
 from app.opensearch._common import (
     FLOW_INDEX, _time_range, _multi_term, _multi_term_any, _multi_wildcard, _bytes_sum, BYTES_DESC,
-    _bool_query, _bytes3,
+    _bool_query, _bytes3, bytes_order, bytes3_dict, merge_filter_buckets, metric_key, _wildcard,
 )
 from app.opensearch.client import get_dc_client, get_drc_client
 from app.opensearch.query import safe_search, composite_all_buckets, drop_partial_tail, spread_long_sessions, log_zero_bucket_anomaly
@@ -47,12 +47,14 @@ def _base_filters(
     ingress_interface: str = "",
     egress_interface: str = "",
     risk_filter: str = "", vendor_filter: str = "", tech_filter: str = "",
+    dst_country: str = "",
     app_filter_not: str = "", category_filter_not: str = "",
     client_ip_not: str = "", server_ip_not: str = "", protocol_not: str = "",
     dst_port_not: int | list[int] | None = None, dst_as_org_not: str = "",
     ingress_interface_not: str = "",
     egress_interface_not: str = "",
     risk_filter_not: str = "", vendor_filter_not: str = "", tech_filter_not: str = "",
+    dst_country_not: str = "",
     **_ignore,  # tolerate any unknown *_not param (stale bookmark / URL edit) → never crash the query
 ) -> tuple[list[dict], list[dict]]:
     """Returns (filter, must_not). Scope (time/site/path/direction) is include-only; every
@@ -83,6 +85,12 @@ def _base_filters(
          _multi_term("l4.proto.name", protocol_not.upper())),
         (_multi_wildcard("flow.server.as.org", dst_as_org),
          _multi_wildcard("flow.server.as.org", dst_as_org_not)),
+        # Role-based like dst_as_org: server.as.country is the remote (internet) side on BOTH
+        # legs, whereas dst/src.as.country flip per leg (each session is exported twice).
+        # It equals the "Top Dest Countries" card (dst on the in=internal leg + src on the
+        # in=internet leg), so a card value always round-trips to the same rows.
+        (_multi_wildcard("flow.server.as.country", dst_country),
+         _multi_wildcard("flow.server.as.country", dst_country_not)),
         (_multi_term_any(['flow.in.netif.name', 'flow.in.netif.alias'], ingress_interface),
          _multi_term_any(['flow.in.netif.name', 'flow.in.netif.alias'], ingress_interface_not)),
         (_multi_term_any(['flow.out.netif.name', 'flow.out.netif.alias'], egress_interface),
@@ -127,23 +135,27 @@ async def flow_summary(
     ingress_interface: str = "",
     egress_interface: str = "",
     risk_filter: str = "", vendor_filter: str = "", tech_filter: str = "",
+    dst_country: str = "", metric: str = "",
     exclude: dict | None = None,
 ) -> dict:
+    """`metric` ("" total / upload / download) only re-ranks the Top-N breakdowns; every
+    item still carries its true total/upload/download bytes."""
     if client is None:
         client = _get_client(site_name)
+    order = bytes_order(metric)
 
     body = {
         "size": 0,
-        "query": _bool_query(*_base_filters(gte_ms, lte_ms, site_name, path_filter, app_filter=app_filter, category_filter=category_filter, client_ip=client_ip, server_ip=server_ip, protocol=protocol, dst_port=dst_port, dst_as_org=dst_as_org, ingress_interface=ingress_interface, egress_interface=egress_interface, risk_filter=risk_filter, vendor_filter=vendor_filter, tech_filter=tech_filter, **(exclude or {}))),
+        "query": _bool_query(*_base_filters(gte_ms, lte_ms, site_name, path_filter, app_filter=app_filter, category_filter=category_filter, client_ip=client_ip, server_ip=server_ip, protocol=protocol, dst_port=dst_port, dst_as_org=dst_as_org, ingress_interface=ingress_interface, egress_interface=egress_interface, risk_filter=risk_filter, vendor_filter=vendor_filter, tech_filter=tech_filter, dst_country=dst_country, **(exclude or {}))),
         "aggs": {
             "grand_total_upload": {"sum": {"field": "flow.client.bytes", "missing": 0}},
             "grand_total_download": {"sum": {"field": "flow.server.bytes", "missing": 0}},
             "top_apps": {
-                "terms": {"field": "flow.application.name", "size": 20, "order": BYTES_DESC},
+                "terms": {"field": "flow.application.name", "size": 20, "order": order},
                 "aggs": _bytes_sum(),
             },
             "app_categories": {
-                "terms": {"field": "flow.application.category", "size": 20, "order": BYTES_DESC},
+                "terms": {"field": "flow.application.category", "size": 20, "order": order},
                 "aggs": _bytes_sum(),
             },
             # On the `internet` path the internal host is the client on BOTH legs —
@@ -152,38 +164,38 @@ async def flow_summary(
             # client.as.org on the download leg only ever yields "Private".
             "top_dst_upload": {
                 "filter": {"term": {"flow.in.netif.sec.zone.name": "internal"}},
-                "aggs": {"as_orgs": {"terms": {"field": "flow.server.as.org", "size": 20, "order": BYTES_DESC}, "aggs": _bytes_sum()}},
+                "aggs": {"as_orgs": {"terms": {"field": "flow.server.as.org", "size": 20, "order": order}, "aggs": _bytes_sum()}},
             },
             "top_dst_download": {
                 "filter": {"term": {"flow.in.netif.sec.zone.name": "internet"}},
-                "aggs": {"as_orgs": {"terms": {"field": "flow.server.as.org", "size": 20, "order": BYTES_DESC}, "aggs": _bytes_sum()}},
+                "aggs": {"as_orgs": {"terms": {"field": "flow.server.as.org", "size": 20, "order": order}, "aggs": _bytes_sum()}},
             },
             "top_country_upload": {
                 "filter": {"term": {"flow.in.netif.sec.zone.name": "internal"}},
-                "aggs": {"countries": {"terms": {"field": "flow.dst.as.country", "size": 20, "order": BYTES_DESC}, "aggs": _bytes_sum()}},
+                "aggs": {"countries": {"terms": {"field": "flow.dst.as.country", "size": 20, "order": order}, "aggs": _bytes_sum()}},
             },
             "top_country_download": {
                 "filter": {"term": {"flow.in.netif.sec.zone.name": "internet"}},
-                "aggs": {"countries": {"terms": {"field": "flow.src.as.country", "size": 20, "order": BYTES_DESC}, "aggs": _bytes_sum()}},
+                "aggs": {"countries": {"terms": {"field": "flow.src.as.country", "size": 20, "order": order}, "aggs": _bytes_sum()}},
             },
             "top_clients": {
-                "terms": {"field": "flow.client.ip.addr", "size": 20, "order": BYTES_DESC},
+                "terms": {"field": "flow.client.ip.addr", "size": 20, "order": order},
                 "aggs": _bytes_sum(),
             },
             "top_servers": {
-                "terms": {"field": "flow.server.ip.addr", "size": 20, "order": BYTES_DESC},
+                "terms": {"field": "flow.server.ip.addr", "size": 20, "order": order},
                 "aggs": _bytes_sum(),
             },
             "protocol_dist": {
-                "terms": {"field": "l4.proto.name", "size": 10, "order": BYTES_DESC},
+                "terms": {"field": "l4.proto.name", "size": 10, "order": order},
                 "aggs": _bytes_sum(),
             },
             "egress_breakdown": {
-                "terms": {"field": "flow.out.netif.alias", "size": 10, "order": BYTES_DESC},
+                "terms": {"field": "flow.out.netif.alias", "size": 10, "order": order},
                 "aggs": _bytes_sum(),
             },
             "ingress_breakdown": {
-                "terms": {"field": "flow.in.netif.alias", "size": 10, "order": BYTES_DESC},
+                "terms": {"field": "flow.in.netif.alias", "size": 10, "order": order},
                 "aggs": _bytes_sum(),
             },
             # Unique session count for the timeframe: cardinality of correlation_id (one
@@ -197,7 +209,7 @@ async def flow_summary(
     # works today. Internet path only (inbound/internal don't render it).
     if path_filter == "internet":
         cast(dict, body["aggs"])["top_risk"] = {
-            "terms": {"field": "flow.application.risk", "size": 8, "order": BYTES_DESC}, "aggs": _bytes_sum(),
+            "terms": {"field": "flow.application.risk", "size": 8, "order": order}, "aggs": _bytes_sum(),
         }
 
     resp = await safe_search(client, FLOW_INDEX, body)
@@ -214,8 +226,8 @@ async def flow_summary(
             "size": 0,
             "query": body["query"],
             "aggs": {
-                "top_vendor": {"terms": {"field": "flow.application.vendor", "size": 20, "order": BYTES_DESC}, "aggs": _bytes_sum()},
-                "top_tech": {"terms": {"field": "flow.application.tech", "size": 20, "order": BYTES_DESC}, "aggs": _bytes_sum()},
+                "top_vendor": {"terms": {"field": "flow.application.vendor", "size": 20, "order": order}, "aggs": _bytes_sum()},
+                "top_tech": {"terms": {"field": "flow.application.tech", "size": 20, "order": order}, "aggs": _bytes_sum()},
             },
         }
         enrich_aggs = (await safe_search(client, FLOW_INDEX, enrich_body)).get("aggregations", {}) or {}
@@ -224,17 +236,8 @@ async def flow_summary(
         buckets: list[dict[str, Any]] = aggs.get(agg_name, {}).get("buckets", [])
         return buckets
 
-    def _merge_filter_buckets(upload_agg: str, download_agg: str, inner_agg: str) -> list[dict]:
-        merged: dict[str, int] = {}
-        for agg_name in (upload_agg, download_agg):
-            filter_result = aggs.get(agg_name, {})
-            for b in filter_result.get(inner_agg, {}).get("buckets", []):
-                key = b["key"]
-                merged[key] = merged.get(key, 0) + int(b["total_bytes"]["value"])
-        return [{"key": k, "total_bytes": v} for k, v in sorted(merged.items(), key=lambda x: -x[1])[:20]]
-
-    as_org_buckets = _merge_filter_buckets("top_dst_upload", "top_dst_download", "as_orgs")
-    country_buckets = _merge_filter_buckets("top_country_upload", "top_country_download", "countries")
+    as_org_buckets = merge_filter_buckets(aggs, ("top_dst_upload", "top_dst_download"), "as_orgs", metric)
+    country_buckets = merge_filter_buckets(aggs, ("top_country_upload", "top_country_download"), "countries", metric)
 
     total_app_bytes = sum(int(b.get("total_bytes", {}).get("value", 0)) for b in _buckets("top_apps")) or 1
     total_proto_bytes = sum(int(b.get("total_bytes", {}).get("value", 0)) for b in _buckets("protocol_dist")) or 1
@@ -250,63 +253,59 @@ async def flow_summary(
         "total_download": grand_download,
         "total_sessions": int(aggs.get("session_count", {}).get("value", 0)),
         "top_apps": [
-            {"app_name": b["key"], "total_bytes": int(b["total_bytes"]["value"]),
+            {"app_name": b["key"], **bytes3_dict(b),
              "speed_mbps": (int(b["total_bytes"]["value"]) * 8) / duration_s / 1_000_000,
              "percentage": round(int(b["total_bytes"]["value"]) / total_app_bytes * 100, 2)}
             for b in _buckets("top_apps")
         ],
         "app_categories": [
-            {"category_name": b["key"], "total_bytes": int(b["total_bytes"]["value"]), "count": b["doc_count"]}
+            {"category_name": b["key"], **bytes3_dict(b), "count": b["doc_count"]}
             for b in _buckets("app_categories")
         ],
         "top_dst_as_org": [
-            {"org_name": b["key"], "total_bytes": b["total_bytes"]}
+            {"org_name": b["key"], **{k: v for k, v in b.items() if k != "key"}}
             for b in as_org_buckets
         ],
         "top_dst_as_country": [
-            {"country": b["key"], "total_bytes": b["total_bytes"], "flag_code": ""}
+            {"country": b["key"], **{k: v for k, v in b.items() if k != "key"}, "flag_code": ""}
             for b in country_buckets
         ],
         "top_clients": [
-            {"ip": b["key"], "total_bytes": int(b["total_bytes"]["value"]),
-             "upload_bytes": int(b["upload_bytes"]["value"]),
-             "download_bytes": int(b["download_bytes"]["value"])}
+            {"ip": b["key"], **bytes3_dict(b)}
             for b in _buckets("top_clients")
         ],
         "top_servers": [
-            {"ip": b["key"], "total_bytes": int(b["total_bytes"]["value"]),
-             "upload_bytes": int(b["upload_bytes"]["value"]),
-             "download_bytes": int(b["download_bytes"]["value"]), "hostname": ""}
+            {"ip": b["key"], **bytes3_dict(b), "hostname": ""}
             for b in _buckets("top_servers")
         ],
         "protocol_dist": [
-            {"protocol": b["key"], "total_bytes": int(b["total_bytes"]["value"]),
+            {"protocol": b["key"], **bytes3_dict(b),
              "percentage": round(int(b["total_bytes"]["value"]) / total_proto_bytes * 100, 2)}
             for b in _buckets("protocol_dist")
         ],
         "egress_breakdown": [
-            {"interface": b["key"], "total_bytes": int(b["total_bytes"]["value"])}
+            {"interface": b["key"], **bytes3_dict(b)}
             for b in _buckets("egress_breakdown")
         ],
         "ingress_breakdown": [
-            {"interface": b["key"], "total_bytes": int(b["total_bytes"]["value"])}
+            {"interface": b["key"], **bytes3_dict(b)}
             for b in _buckets("ingress_breakdown")
         ],
         # AppID enrichment. Risk from the main query (keyword, safe); Vendor/Tech from the
         # isolated guarded query above (empty if it errored on a text-mapped index — the main
         # summary is unaffected, so the page never shows the degradation banner for these).
         "top_vendor": [
-            {"vendor": b["key"], "total_bytes": int(b["total_bytes"]["value"])}
+            {"vendor": b["key"], **bytes3_dict(b)}
             for b in enrich_aggs.get("top_vendor", {}).get("buckets", [])
         ],
         "top_tech": [
-            {"tech": b["key"], "total_bytes": int(b["total_bytes"]["value"])}
+            {"tech": b["key"], **bytes3_dict(b)}
             for b in enrich_aggs.get("top_tech", {}).get("buckets", [])
         ],
-        # Byte-descending (the agg's BYTES_DESC order) so the biggest level is on top,
+        # Byte-descending (the agg's metric order) so the biggest level is on top,
         # consistent with every other Top-N card — no severity re-sort.
         "top_risk": [
-            {"risk": b["key"], "total_bytes": int(b["total_bytes"]["value"])}
+            {"risk": b["key"], **bytes3_dict(b)}
             for b in _buckets("top_risk")
         ],
     }
@@ -325,6 +324,7 @@ async def flow_chart(
     dst_port: int | list[int] | None = None, dst_as_org: str = "",
     ingress_interface: str = "", egress_interface: str = "",
     risk_filter: str = "", vendor_filter: str = "", tech_filter: str = "",
+    dst_country: str = "", metric: str = "",
     exclude: dict | None = None,
 ) -> dict:
     if client is None:
@@ -333,7 +333,7 @@ async def flow_chart(
     interval_str = f"{bucket_seconds}s"
     # base_filter stays the include list (reused by spread_long_sessions / anomaly logging,
     # which already operate on the post-exclude charted app set); excludes apply to the main query.
-    base_filter, base_excl = _base_filters(gte_ms, lte_ms, site_name, path_filter, app_filter=app_filter, category_filter=category_filter, client_ip=client_ip, server_ip=server_ip, protocol=protocol, dst_port=dst_port, dst_as_org=dst_as_org, ingress_interface=ingress_interface, egress_interface=egress_interface, risk_filter=risk_filter, vendor_filter=vendor_filter, tech_filter=tech_filter, **(exclude or {}))
+    base_filter, base_excl = _base_filters(gte_ms, lte_ms, site_name, path_filter, app_filter=app_filter, category_filter=category_filter, client_ip=client_ip, server_ip=server_ip, protocol=protocol, dst_port=dst_port, dst_as_org=dst_as_org, ingress_interface=ingress_interface, egress_interface=egress_interface, risk_filter=risk_filter, vendor_filter=vendor_filter, tech_filter=tech_filter, dst_country=dst_country, **(exclude or {}))
     body = {
         "size": 0,
         "query": _bool_query(base_filter, base_excl),
@@ -342,7 +342,7 @@ async def flow_chart(
                 "date_histogram": {"field": "@timestamp", "fixed_interval": interval_str, "min_doc_count": 1},
                 "aggs": {
                     "top_apps": {
-                        "terms": {"field": "flow.application.name", "size": top_n, "order": BYTES_DESC},
+                        "terms": {"field": "flow.application.name", "size": top_n, "order": bytes_order(metric)},
                         "aggs": _bytes_sum(),
                     }
                 },
@@ -353,12 +353,13 @@ async def flow_chart(
     resp = await safe_search(client, FLOW_INDEX, body)
     result = resp["aggregations"]["per_minute"]
 
-    # Base: per-bucket per-app bytes by @timestamp.
+    # Base: per-bucket per-app bytes (selected metric) by @timestamp.
+    mk = metric_key(metric)
     bucket_app: dict[int, dict[str, float]] = {}
     for bucket in drop_partial_tail(result["buckets"], bucket_seconds, lte_ms):
         app_map: dict[str, float] = {}
         for app_bucket in bucket["top_apps"]["buckets"]:
-            app_bytes = int(app_bucket["total_bytes"]["value"])
+            app_bytes = int(app_bucket[mk]["value"])
             if app_bytes <= 0:
                 continue
             app_map[app_bucket["key"]] = app_map.get(app_bucket["key"], 0.0) + float(app_bytes)
@@ -369,7 +370,7 @@ async def flow_chart(
     await spread_long_sessions(
         client, base_filter, "flow.application.name", lambda x: x, charted,
         bucket_app, bucket_seconds, gte_ms, lte_ms, key_filter_values=list(charted),
-        must_not=base_excl,
+        must_not=base_excl, metric=metric,
     )
 
     app_totals: dict[str, float] = {}
@@ -405,6 +406,7 @@ async def sankey_data(
     dst_port: int | list[int] | None = None, dst_as_org: str = "",
     ingress_interface: str = "", egress_interface: str = "",
     risk_filter: str = "", vendor_filter: str = "", tech_filter: str = "",
+    dst_country: str = "",
     exclude: dict | None = None,
 ) -> dict:
     """Sankey for Internet traffic flow.
@@ -442,7 +444,7 @@ async def sankey_data(
     # Paginate the composite so the top-byte flows are never lost to a 1000-bucket
     # key-order slice (BUG-1); _bytes_sum() gives a server-side total_bytes so the
     # empty-direction case needs no special branch. See Documentation/SANKEY_BUGS_ANALYSIS.md.
-    q = _bool_query(*_base_filters(gte_ms, lte_ms, site_name, path_filter, "", app_filter=app_filter, category_filter=category_filter, client_ip=client_ip, server_ip=server_ip, protocol=protocol, dst_port=dst_port, dst_as_org=dst_as_org, ingress_interface=ingress_interface, egress_interface=egress_interface, risk_filter=risk_filter, vendor_filter=vendor_filter, tech_filter=tech_filter, **(exclude or {})))
+    q = _bool_query(*_base_filters(gte_ms, lte_ms, site_name, path_filter, "", app_filter=app_filter, category_filter=category_filter, client_ip=client_ip, server_ip=server_ip, protocol=protocol, dst_port=dst_port, dst_as_org=dst_as_org, ingress_interface=ingress_interface, egress_interface=egress_interface, risk_filter=risk_filter, vendor_filter=vendor_filter, tech_filter=tech_filter, dst_country=dst_country, **(exclude or {})))
     buckets = await composite_all_buckets(client, FLOW_INDEX, q, sources, _bytes_sum())
 
     # direction selects the byte counter: upload=client.bytes, download=server.bytes,
@@ -526,6 +528,7 @@ async def flow_table(
     dst_port: int | list[int] | None = None, dst_as_org: str = "",
     ingress_interface: str = "", egress_interface: str = "",
     risk_filter: str = "", vendor_filter: str = "", tech_filter: str = "",
+    dst_country: str = "",
     exclude: dict | None = None,
 ) -> dict:
     if client is None:
@@ -544,7 +547,7 @@ async def flow_table(
 
     body = {
         "size": 0,
-        "query": _bool_query(*_base_filters(gte_ms, lte_ms, site_name, path_filter, app_filter=app_filter, category_filter=category_filter, client_ip=client_ip, server_ip=server_ip, protocol=protocol, dst_port=dst_port, dst_as_org=dst_as_org, ingress_interface=ingress_interface, egress_interface=egress_interface, risk_filter=risk_filter, vendor_filter=vendor_filter, tech_filter=tech_filter, **(exclude or {}))),
+        "query": _bool_query(*_base_filters(gte_ms, lte_ms, site_name, path_filter, app_filter=app_filter, category_filter=category_filter, client_ip=client_ip, server_ip=server_ip, protocol=protocol, dst_port=dst_port, dst_as_org=dst_as_org, ingress_interface=ingress_interface, egress_interface=egress_interface, risk_filter=risk_filter, vendor_filter=vendor_filter, tech_filter=tech_filter, dst_country=dst_country, **(exclude or {}))),
         "aggs": {
             "flow_table": {
                 "composite": composite_body,
@@ -1035,8 +1038,7 @@ async def raw_flows(
             # works whether the index maps these as keyword or text (a filter query is fine on text).
             fld = {"risk": "flow.application.risk", "vendor": "flow.application.vendor",
                    "tech": "flow.application.tech", "behavior": "flow.application.behavior"}[key]
-            return {"bool": {"should": [{"wildcard": {fld: {"value": f"*{v}*", "case_insensitive": True}}}
-                                        for v in vals], "minimum_should_match": 1}}
+            return {"bool": {"should": [_wildcard(fld, v) for v in vals], "minimum_should_match": 1}}
         return None
 
     _RAW_FILTER_KEYS = ("client_ip", "server_ip", "application", "category", "protocol",

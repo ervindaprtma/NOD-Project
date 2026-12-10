@@ -244,6 +244,127 @@ SEED_TEMPLATES: list[dict] = [
         "is_default": True,
         "sort_order": 9,
     },
+    # Ping Monitor (data_source="ping", plans/2026-11-24_ping-monitor-alert-design.md §5).
+    # site_name = Site_FGT-DC / Site_FGT-DRC (→ cluster); target_key = url picked per rule,
+    # "*" = every monitored target with one alert + message per target. Timing matches the
+    # other seeds (window 5, sustained 3); every field stays editable in the rule modal.
+    {
+        "name": "Ping Target Down",
+        "category": "availability",
+        "icon": "📡",
+        "description": "Alert when a monitored ping target stops answering — every probe in the window "
+                       "failed. Pick a target, or leave 'Any monitored target' to watch the whole site "
+                       "(one alert per target; expected-down DR links are skipped). Uses the "
+                       "'Ping Reachability' message.",
+        "body_template": "Ping Down: {{ name }}\n{% if target_name %}Target: {{ target_name }}\n{% endif %}"
+                         "No reply for the whole window\nSite: {{ site_name }}",
+        "underlying_kind": "single",
+        "locked_fields": {
+            "data_source": "ping",
+            "metric_field": "unreachable",
+            "target_key": "*",
+            "aggregation": "max",
+            "condition": "==",
+            "threshold_value": 1.0,
+            "evaluation_window_minutes": 5,
+            "sustained_for_minutes": 3,
+            "severity": "CRITICAL",
+        },
+        "exposed_fields": ["name", "site_name", "notify_channels"],
+        "is_default": True,
+        "sort_order": 10,
+    },
+    {
+        "name": "Ping Packet Loss",
+        "category": "performance",
+        "icon": "📉",
+        "description": "Alert when average packet loss to a ping target stays above the limit. "
+                       "Pick a target or 'Any monitored target' (alerts per target at the site). "
+                       "Uses the 'Ping Quality' message.",
+        "body_template": "Ping Packet Loss: {{ name }}\n{% if target_name %}Target: {{ target_name }}\n{% endif %}"
+                         "Packet loss: {{ metric_value|round(1) }}%  (limit {{ condition }} {{ threshold }}%)\n"
+                         "Site: {{ site_name }}",
+        "underlying_kind": "single",
+        "locked_fields": {
+            "data_source": "ping",
+            "metric_field": "percent_packet_loss",
+            "target_key": "*",
+            "aggregation": "avg",
+            "condition": ">",
+            "threshold_value": 10.0,
+            "evaluation_window_minutes": 5,
+            "sustained_for_minutes": 3,
+            "severity": "WARNING",
+        },
+        "exposed_fields": ["name", "site_name", "threshold_value", "notify_channels"],
+        "is_default": True,
+        "sort_order": 11,
+    },
+    {
+        "name": "Ping High Latency",
+        "category": "performance",
+        "icon": "🐢",
+        "description": "Alert when average round-trip latency to a ping target stays above the limit. "
+                       "Probes with no reply are ignored (use Ping Target Down for outages). "
+                       "Uses the 'Ping Quality' message.",
+        "body_template": "Ping High Latency: {{ name }}\n{% if target_name %}Target: {{ target_name }}\n{% endif %}"
+                         "Latency: {{ metric_value|round(2) }} ms  (limit {{ condition }} {{ threshold }} ms)\n"
+                         "Site: {{ site_name }}",
+        "underlying_kind": "single",
+        "locked_fields": {
+            "data_source": "ping",
+            "metric_field": "average_response_ms",
+            "target_key": "*",
+            "aggregation": "avg",
+            "condition": ">",
+            "threshold_value": 100.0,
+            "evaluation_window_minutes": 5,
+            "sustained_for_minutes": 3,
+            "severity": "WARNING",
+        },
+        "exposed_fields": ["name", "site_name", "threshold_value", "notify_channels"],
+        "is_default": True,
+        "sort_order": 12,
+    },
+    # MTR Monitor (data_source="mtr", plans/2026-11-25_mtr-path-monitor-plan.md §4.2).
+    # site_name = the probe's site; target_key = MTR path (series id), "*" = every monitored
+    # path of the site with one alert + message per path.
+    *[{
+        "name": name, "category": cat, "icon": icon, "description": desc,
+        "body_template": "{{ name }}\n{% if target_name %}Path: {{ target_name }}\n{% endif %}"
+                         + line + "\nSite: {{ site_name }}",
+        "underlying_kind": "single",
+        "locked_fields": {"data_source": "mtr", "metric_field": field, "target_key": "*",
+                          "aggregation": agg, "condition": cond, "threshold_value": thr,
+                          "evaluation_window_minutes": window, "sustained_for_minutes": sustain,
+                          "severity": sev},
+        "exposed_fields": ["name", "site_name", "notify_channels"] + (["threshold_value"] if cond == ">" else []),
+        "is_default": True,
+        "sort_order": order,
+    } for name, cat, icon, desc, line, field, agg, cond, thr, window, sustain, sev, order in (
+        ("MTR Path Change", "availability", "🔀",
+         "Alert when a monitored MTR path takes a new route — a change the tracker confirmed over 5 "
+         "consecutive runs (ECMP and DNS-rotated targets ignored). Resolves once the path has been "
+         "stable for the window. Uses the 'MTR Path Change' message.",
+         "Confirmed path changes: {{ metric_value|int }}", "path_changes", "max", ">=", 1.0, 15, 0, "WARNING", 13),
+        ("MTR Path Flapping", "availability", "🔁",
+         "Alert while a path keeps switching routes (≥ 3 switches in 30 min). Per-change alerts are "
+         "held until it settles. Uses the 'MTR Path Change' message.",
+         "Path is flapping", "path_flapping", "max", "==", 1.0, 5, 0, "WARNING", 14),
+        ("MTR Target Unreachable", "availability", "🚫",
+         "Alert when no MTR run in the window reached the target; the message says after which hop "
+         "the path breaks. Uses the 'MTR Quality' message.",
+         "Target not reached in the window", "unreached", "max", "==", 1.0, 5, 3, "CRITICAL", 15),
+        ("MTR End-to-End Loss", "performance", "📉",
+         "Alert when average end-to-end packet loss of a path stays above the limit. Loss on a "
+         "firewall-filtered middle hop never counts. Uses the 'MTR Quality' message.",
+         "End-to-end loss: {{ metric_value|round(1) }}%  (limit {{ condition }} {{ threshold }}%)",
+         "e2e_loss_pct", "avg", ">", 10.0, 5, 3, "WARNING", 16),
+        ("MTR ISP Failover", "availability", "↪️",
+         "Alert while a path leaves through an ISP other than the expected one for 5 consecutive "
+         "runs (paths with an expected ISP only). Uses the 'MTR Path Change' message.",
+         "Leaving via an unexpected ISP", "isp_failover", "max", "==", 1.0, 5, 0, "WARNING", 17),
+    )],
 ]
 
 
@@ -429,6 +550,131 @@ def _vpn_lines(count_label: str) -> tuple[str, str]:
 _SSL_FIRE, _SSL_RES = _vpn_lines("Active Users")
 _IPSEC_FIRE, _IPSEC_RES = _vpn_lines("Active Tunnels")
 
+def _ping_reach_body() -> str:
+    """Ping Reachability (DOWN / RECOVERED). Target line shows "Name (url)" when they differ."""
+    tline = ("{% if target_name %}🎯 <b>Target:</b> {{ target_name|e }}"
+             "{% if ping_url is defined and ping_url and ping_url != target_name %} ({{ ping_url|e }}){% endif %}\n{% endif %}")
+    head = ("━━━━━━━━━━━━━━━━━━\n"
+            "🏢 <b>Site:</b> {{ rule.site_name|e }}\n"
+            "🛠️ <b>Service:</b> Ping\n"
+            "📌 <b>Alert:</b> {{ rule.name|e }}\n" + tline)
+    return (
+        "{% if event == 'resolved' %}✅ <b>PING RECOVERED</b>\n" + head +
+        "📅 <b>Resolved:</b> {{ sent_at }}\n"
+        "⏱️ <b>Was firing since:</b> {{ fired_at }}\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        "🟢 Replying again"
+        "{% if ping_loss_pct is defined and ping_loss_pct is not none %} — loss {{ ping_loss_pct|round(1) }}%{% endif %}"
+        "{% if ping_avg_ms is defined and ping_avg_ms is not none %}, latency {{ ping_avg_ms|round(2) }} ms{% endif %}\n"
+        "Status : NORMAL\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        "🎉 Target reachable again."
+        "{% else %}🔴 <b>PING DOWN</b>\n" + head +
+        "⚠️ <b>Severity:</b> {{ rule.severity|e }}\n"
+        "📅 <b>Firing since:</b> {{ fired_at }}\n"
+        "🔔 <b>Notified:</b> {{ sent_at }}\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        "🔴 <b>Packet loss:</b> <b>100%</b> — no ICMP reply in the window\n"
+        "{% if ping_last_ok_at is defined and ping_last_ok_at %}🕐 <b>Last reply:</b> {{ ping_last_ok_at }}\n{% endif %}"
+        "━━━━━━━━━━━━━━━━━━\n"
+        "⚠️ Check WAN uplink / upstream path / target host{% endif %}"
+    )
+
+
+_PING_REACH_BODY = _ping_reach_body()
+
+
+def _mtr_head() -> str:
+    """Site / service / alert / path lines shared by the MTR messages (mtr_* vars are None-safe)."""
+    return ("━━━━━━━━━━━━━━━━━━\n"
+            "🏢 <b>Site:</b> {{ rule.site_name|e }}\n"
+            "🛠️ <b>Service:</b> MTR\n"
+            "📌 <b>Alert:</b> {{ rule.name|e }}\n"
+            "{% if target_name %}🎯 <b>Path:</b> {{ target_name|e }}\n{% endif %}"
+            "{% if mtr_source %}🧭 {{ mtr_source|e }} → {{ mtr_target|e }}"
+            "{% if mtr_probe %} ({{ mtr_probe|e }}){% endif %}\n{% endif %}")
+
+
+_MTR_NOW = ("{% if mtr_avg_ms is not none %}📈 <b>E2E now:</b> {{ mtr_avg_ms|round(2) }} ms"
+            "{% if mtr_loss_pct is not none %} · loss {{ mtr_loss_pct|round(1) }}%{% endif %}\n{% endif %}")
+
+
+def _mtr_change_body() -> str:
+    """MTR Path Change / Flapping / ISP Failover — one routing message, branched on metric_field."""
+    fire = (
+        "{% if metric_field == 'isp_failover' %}"
+        "↪️ <b>Expected uplink:</b> {{ mtr_expect_isp|e }} · <b>now via:</b> <b>{{ mtr_isp|e }}</b>\n"
+        "{% elif metric_field == 'path_flapping' %}"
+        "🔁 Route switched <b>{{ mtr_switches }}</b> times in 30 min — per-change alerts held until it settles\n"
+        "{% else %}"
+        "🔀 <b>Diverges at hop {{ mtr_diverge_hop }}</b>{% if mtr_as_change %} · AS path: {{ mtr_as_change|e }}{% endif %}\n"
+        "{% if mtr_isp_change %}🔌 <b>Uplink:</b> {{ mtr_isp_change|e }}\n{% endif %}"
+        "{% if mtr_from_path %}⬅️ <b>Was:</b> {{ mtr_from_path|e }}\n{% endif %}"
+        "{% if mtr_to_path %}➡️ <b>Now:</b> {{ mtr_to_path|e }}\n{% endif %}"
+        "{% if mtr_changed_at %}📅 <b>Confirmed:</b> {{ mtr_changed_at }} (5 consecutive runs)"
+        "{% if mtr_changes and mtr_changes > 1 %} · {{ mtr_changes }} changes in the window{% endif %}\n{% endif %}"
+        "{% endif %}" + _MTR_NOW
+    )
+    res = (
+        "{% if metric_field == 'isp_failover' %}🟢 Back on the expected uplink"
+        "{% if mtr_expect_isp %} ({{ mtr_expect_isp|e }}){% endif %}"
+        "{% elif metric_field == 'path_flapping' %}🟢 Route stopped switching"
+        "{% else %}🟢 Path stable — no new change in the window{% endif %}\n" + _MTR_NOW
+    )
+    title_fire = ("{% if metric_field == 'isp_failover' %}↪️ <b>ISP FAILOVER</b>"
+                  "{% elif metric_field == 'path_flapping' %}🔁 <b>PATH FLAPPING</b>"
+                  "{% else %}🔀 <b>PATH CHANGED</b>{% endif %}\n")
+    title_res = ("✅ <b>{% if metric_field == 'isp_failover' %}BACK ON EXPECTED ISP"
+                 "{% else %}PATH STABLE{% endif %}</b>\n")
+    return (
+        "{% if event == 'resolved' %}" + title_res + _mtr_head() +
+        "📅 <b>Resolved:</b> {{ sent_at }}\n"
+        "⏱️ <b>Was firing since:</b> {{ fired_at }}\n"
+        "━━━━━━━━━━━━━━━━━━\n" + res +
+        "━━━━━━━━━━━━━━━━━━\n🎉 Routing back to normal."
+        "{% else %}" + title_fire + _mtr_head() +
+        "⚠️ <b>Severity:</b> {{ rule.severity|e }}\n"
+        "📅 <b>Firing since:</b> {{ fired_at }}\n"
+        "🔔 <b>Notified:</b> {{ sent_at }}\n"
+        "━━━━━━━━━━━━━━━━━━\n" + fire +
+        "━━━━━━━━━━━━━━━━━━\n⚠️ Check the ISP / upstream routing of this path{% endif %}"
+    )
+
+
+def _mtr_quality_body() -> str:
+    """MTR Quality (DEGRADED / RECOVERED) for unreached, end-to-end loss and latency rules,
+    with the diagnosis line: where the path breaks, or where real loss starts (plan §1.4–1.5)."""
+    fire = (
+        "{% if metric_field == 'unreached' %}🔴 <b>Target not reached</b> by any run in the window\n"
+        "{% if mtr_break_point %}🧱 <b>Breaks after:</b> {{ mtr_break_point|e }}\n{% endif %}"
+        "{% else %}🔴 <b>{{ metric_label }}:</b> <b>{{ metric_value|round(2) }}{% if metric_unit %} {{ metric_unit }}{% endif %}</b>"
+        " (limit {{ rule.condition|e }} {{ rule.threshold_value }}{% if metric_unit %} {{ metric_unit }}{% endif %})\n"
+        "{% if mtr_loss_from %}🔎 <b>Loss starts at:</b> {{ mtr_loss_from|e }}\n{% endif %}"
+        "{% endif %}" + _MTR_NOW
+    )
+    res = ("{% if metric_field == 'unreached' %}🟢 Target reached again"
+           "{% else %}🟢 <b>{{ metric_label }}:</b> {{ metric_value|round(2) }}{% if metric_unit %} {{ metric_unit }}{% endif %}"
+           " (limit {{ rule.condition|e }} {{ rule.threshold_value }}{% if metric_unit %} {{ metric_unit }}{% endif %})"
+           "{% endif %}\n" + _MTR_NOW)
+    return (
+        "{% if event == 'resolved' %}✅ <b>MTR QUALITY RECOVERED</b>\n" + _mtr_head() +
+        "📅 <b>Resolved:</b> {{ sent_at }}\n"
+        "⏱️ <b>Was firing since:</b> {{ fired_at }}\n"
+        "━━━━━━━━━━━━━━━━━━\n" + res +
+        "Status : NORMAL\n━━━━━━━━━━━━━━━━━━\n🎉 Path quality back to normal."
+        "{% else %}{% if metric_field == 'unreached' %}🔴 <b>MTR TARGET UNREACHABLE</b>"
+        "{% else %}📶 <b>MTR QUALITY DEGRADED</b>{% endif %}\n" + _mtr_head() +
+        "⚠️ <b>Severity:</b> {{ rule.severity|e }}\n"
+        "📅 <b>Firing since:</b> {{ fired_at }}\n"
+        "🔔 <b>Notified:</b> {{ sent_at }}\n"
+        "━━━━━━━━━━━━━━━━━━\n" + fire +
+        "━━━━━━━━━━━━━━━━━━\n⚠️ Check the hop named above / ISP / target host{% endif %}"
+    )
+
+
+_MTR_CHANGE_BODY = _mtr_change_body()
+_MTR_QUALITY_BODY = _mtr_quality_body()
+
 SEED_NOTIFICATION_TEMPLATES: list[dict] = [
     {
         "name": "Default Alert",
@@ -605,6 +851,55 @@ SEED_NOTIFICATION_TEMPLATES: list[dict] = [
             "━━━━━━━━━━━━━━━━━━"
         ),
         "line_template": None,
+        "is_default": False,
+        "is_user_created": False,
+    },
+    # Ping Monitor — "Ping Reachability" (DOWN / RECOVERED) for unreachable rules. Same
+    # Grafana layout as Device Reboot Monitor; custom body (not _grafana_tpl) because an outage
+    # must read DOWN, not DEGRADED. ping_* vars are None-safe (preview + non-ping contexts).
+    {
+        "name": "Ping Reachability",
+        "description": "Ping target outage for a Ping Target Down rule — DOWN when every probe in the "
+                       "window failed, RECOVERED when it answers again (fire + resolve, WIB, Telegram).",
+        "subject_template": "{% if event == 'resolved' %}✅ Ping Recovered: {{ target_name|e }}"
+                            "{% else %}🔴 Ping Down: {{ target_name|e }}{% endif %} — {{ rule.site_name|e }}",
+        "body_template": _PING_REACH_BODY,
+        "line_template": _PING_REACH_BODY,
+        "is_default": False,
+        "is_user_created": False,
+    },
+    # Ping Monitor — "Ping Quality" (DEGRADED / RECOVERED) for packet-loss and latency rules;
+    # metric_label / metric_unit say which one fired.
+    _grafana_tpl("Ping Quality", "📶", "PING QUALITY", "Ping",
+        "<b>{{ metric_label }}:</b> <b>{{ metric_value|round(2) }}{% if metric_unit %} {{ metric_unit }}{% endif %}</b>"
+        " (limit " + _L + "{% if metric_unit %} {{ metric_unit }}{% endif %})"
+        "{% if ping_url is defined and ping_url %}\n🌐 <b>URL:</b> {{ ping_url|e }}{% endif %}"
+        "{% if ping_loss_pct is defined and ping_loss_pct is not none %}\n📊 <b>Now:</b> loss {{ ping_loss_pct|round(1) }}%"
+        "{% if ping_avg_ms is defined and ping_avg_ms is not none %} · latency {{ ping_avg_ms|round(2) }} ms{% endif %}{% endif %}",
+        "<b>{{ metric_label }}:</b> {{ metric_value|round(2) }}{% if metric_unit %} {{ metric_unit }}{% endif %}"
+        " (limit " + _L + "{% if metric_unit %} {{ metric_unit }}{% endif %})",
+        "⚠️ Check link congestion / ISP / path to target", "🎉 Ping quality back to normal."),
+    # MTR Monitor (plan §4.3): routing events and path quality, one message per path.
+    {
+        "name": "MTR Path Change",
+        "description": "MTR routing event for Path Change / Path Flapping / ISP Failover rules — "
+                       "where the path diverges, was → now hops, AS-path and uplink change "
+                       "(fire + resolve, WIB, Telegram).",
+        "subject_template": "{% if event == 'resolved' %}✅ MTR Path Stable: {{ target_name|e }}"
+                            "{% else %}🔀 MTR Path Event: {{ target_name|e }}{% endif %} — {{ rule.site_name|e }}",
+        "body_template": _MTR_CHANGE_BODY,
+        "line_template": _MTR_CHANGE_BODY,
+        "is_default": False,
+        "is_user_created": False,
+    },
+    {
+        "name": "MTR Quality",
+        "description": "MTR path quality for Target Unreachable / End-to-End Loss / Latency rules, "
+                       "with where the path breaks or where real loss starts (fire + resolve, WIB, Telegram).",
+        "subject_template": "{% if event == 'resolved' %}✅ MTR Recovered: {{ target_name|e }}"
+                            "{% else %}📶 MTR Degraded: {{ target_name|e }}{% endif %} — {{ rule.site_name|e }}",
+        "body_template": _MTR_QUALITY_BODY,
+        "line_template": _MTR_QUALITY_BODY,
         "is_default": False,
         "is_user_created": False,
     },
@@ -1203,6 +1498,74 @@ SEED_FIELD_CATALOG: list[dict] = [
         "valid_conditions": [">", ">="],
         "example_threshold": 100,
     },
+    # ping — Ping Monitor (plans/2026-11-24_ping-monitor-alert-design.md §3). site_name =
+    # Site_FGT-DC / Site_FGT-DRC; target_key = tag.url, "*"/blank = every monitored target
+    # (one alert per target). Collector-error probes (result_code 2) never count.
+    {
+        "data_source": "ping",
+        "field_key": "unreachable",
+        "display_name": "Ping Reachability",
+        "description": "1 when the target answered NO ping in the whole window (all probes failed). "
+                       "Use == 1 for Down. Blank/'*' target = every monitored target at the site, "
+                       "alerting per target (expected-down DR links are skipped). Pair with a "
+                       "sustained-for window to dampen flaps.",
+        "unit": "state",
+        "category": "state",
+        "valid_aggregations": ["max"],
+        "valid_conditions": ["==", ">="],
+        "example_threshold": 1,
+    },
+    {
+        "data_source": "ping",
+        "field_key": "percent_packet_loss",
+        "display_name": "Ping Packet Loss",
+        "description": "Average (or peak) packet loss % over the window. Use > N. Blank/'*' = every "
+                       "monitored target at the site, alerting per target.",
+        "unit": "%",
+        "category": "state",
+        "valid_aggregations": ["avg", "max"],
+        "valid_conditions": [">", ">="],
+        "example_threshold": 10,
+    },
+    {
+        "data_source": "ping",
+        "field_key": "average_response_ms",
+        "display_name": "Ping Latency",
+        "description": "Average (or peak) round-trip latency in ms. Probes with no reply are ignored "
+                       "— use Ping Reachability for outages. Blank/'*' = every monitored target at "
+                       "the site, alerting per target.",
+        "unit": "ms",
+        "category": "state",
+        "valid_aggregations": ["avg", "max"],
+        "valid_conditions": [">", ">="],
+        "example_threshold": 100,
+    },
+    # mtr — MTR Monitor (plans/2026-11-25_mtr-path-monitor-plan.md §4.1). site_name = the probe's
+    # site; target_key = MTR path (series id), "*"/blank = every monitored path (one alert per
+    # path). Loss / latency / unreached use end-to-end run values only.
+    *[{"data_source": "mtr", "field_key": k, "display_name": n, "description": d, "unit": u,
+       "category": "state", "valid_aggregations": a, "valid_conditions": c, "example_threshold": t}
+      for k, n, d, u, a, c, t in (
+        ("path_changes", "MTR Path Changes",
+         "Confirmed route changes (5 consecutive runs, ECMP ignored) in the window. Use >= 1.",
+         "count", ["max"], [">=", ">"], 1),
+        ("path_flapping", "MTR Path Flapping",
+         "1 while the path keeps switching routes (≥ 3 switches in 30 min). Use == 1.",
+         "state", ["max"], ["=="], 1),
+        ("unreached", "MTR Target Unreached",
+         "1 when no run in the window reached the target; the message names the break point. Use == 1.",
+         "state", ["max"], ["=="], 1),
+        ("e2e_loss_pct", "MTR End-to-End Loss",
+         "Average (or peak) end-to-end packet loss % of the runs. Middle-hop loss never counts. Use > N.",
+         "%", ["avg", "max"], [">", ">="], 10),
+        ("e2e_latency_ms", "MTR End-to-End Latency",
+         "Average (or peak) end-to-end RTT of the runs in ms. Use > N.",
+         "ms", ["avg", "max"], [">", ">="], 100),
+        ("isp_failover", "MTR ISP Failover",
+         "1 while the newest 5 runs left through an ISP other than the expected one (paths with an "
+         "expected ISP only; window ≥ 5 min). Use == 1.",
+         "state", ["max"], ["=="], 1),
+    )],
 ]
 
 
@@ -1234,7 +1597,7 @@ async def seed_field_catalog() -> int:
         # vpn_ssl / vpn_ipsec (count metrics — keep them aligned with the templates that
         # reference the keys, so a stale row from an older catalog can't diverge).
         managed = {"appid_flow", "ha_resource", "interface_stats", "device_uptime", "sdwan_sla",
-                   "vpn_ssl", "vpn_ipsec", "interface_state", "interface_errors"}
+                   "vpn_ssl", "vpn_ipsec", "interface_state", "interface_errors", "ping", "mtr"}
         await db.execute(
             delete(AlertFieldCatalog).where(AlertFieldCatalog.data_source.in_(managed))
         )

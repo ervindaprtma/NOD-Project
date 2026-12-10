@@ -25,9 +25,11 @@ from app.api import (
     ha,
     interface_stats,
     logs,
+    mtr,
     network_devices,
     notifications,
     overview,
+    ping,
     raw_data,
     reports,
     resources,
@@ -84,6 +86,10 @@ async def lifespan(app: FastAPI):
         prune_system_logs, "interval", hours=24,
         id="system_log_prune", replace_existing=True, misfire_grace_time=3600,
     )
+
+    # MTR path-change tracker (every minute) + 180-day event retention, on the same scheduler
+    from app.services.mtr_path_tracker import start_mtr_tracker
+    start_mtr_tracker()
 
     # Start token cleanup (hourly, deletes expired/revoked tokens older than 24h)
     from app.services.token_cleanup import start_token_cleanup_scheduler
@@ -294,6 +300,8 @@ app.include_router(ha.router)
 app.include_router(interface_stats.router)
 app.include_router(device_uptime.router)
 app.include_router(network_devices.router)
+app.include_router(ping.router)
+app.include_router(mtr.router)
 app.include_router(topology.router)
 app.include_router(resources.router)
 app.include_router(vpn.router)

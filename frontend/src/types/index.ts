@@ -151,19 +151,23 @@ export interface TopInboundService {
 
 // ── Traffic Flow v2.0 (PRD) ──────────────────────────────────────
 
-export interface TrafficFlowAppItem { app_name: string; total_bytes: number; speed_mbps: number; percentage: number; }
-export interface TrafficFlowCategoryItem { category_name: string; total_bytes: number; count: number; }
-export interface TrafficFlowASOrgItem { org_name: string; total_bytes: number; }
-export interface TrafficFlowASCountryItem { country: string; total_bytes: number; flag_code: string; }
-export interface TrafficFlowClientItem { ip: string; total_bytes: number; upload_bytes?: number; download_bytes?: number; }
-export interface TrafficFlowServerItem { ip: string; total_bytes: number; upload_bytes?: number; download_bytes?: number; hostname: string; }
-export interface TrafficFlowProtocolItem { protocol: string; total_bytes: number; percentage: number; }
-export interface TrafficFlowEgressItem { interface: string; total_bytes: number; }
-export interface TrafficFlowSrcASOrgItem { org_name: string; total_bytes: number; }
+/** True total/upload/download bytes of one Top-N item. The page's View (Total / Upload /
+ *  Download) picks which one it shows; the API `metric` param only re-ranks the list. */
+export interface ByteSplit { total_bytes: number; upload_bytes?: number; download_bytes?: number; }
+
+export interface TrafficFlowAppItem extends ByteSplit { app_name: string; speed_mbps: number; percentage: number; }
+export interface TrafficFlowCategoryItem extends ByteSplit { category_name: string; count: number; }
+export interface TrafficFlowASOrgItem extends ByteSplit { org_name: string; }
+export interface TrafficFlowASCountryItem extends ByteSplit { country: string; flag_code: string; }
+export interface TrafficFlowClientItem extends ByteSplit { ip: string; }
+export interface TrafficFlowServerItem extends ByteSplit { ip: string; hostname: string; }
+export interface TrafficFlowProtocolItem extends ByteSplit { protocol: string; percentage: number; }
+export interface TrafficFlowEgressItem extends ByteSplit { interface: string; }
+export interface TrafficFlowSrcASOrgItem extends ByteSplit { org_name: string; }
 // AppID enrichment (parser v4.7.4+) — Internet path only.
-export interface TrafficFlowVendorItem { vendor: string; total_bytes: number; }
-export interface TrafficFlowTechItem { tech: string; total_bytes: number; }
-export interface TrafficFlowRiskItem { risk: string; total_bytes: number; }
+export interface TrafficFlowVendorItem extends ByteSplit { vendor: string; }
+export interface TrafficFlowTechItem extends ByteSplit { tech: string; }
+export interface TrafficFlowRiskItem extends ByteSplit { risk: string; }
 export interface TrafficFlowSummary {
   total_bytes: number;
   total_upload: number;
@@ -545,7 +549,7 @@ export interface SankeyLinkExt extends Omit<SankeyLink, "source" | "target"> {
 
 // ── Traffic Inbound v2.0 ──────────────────────────────────────────
 
-export interface TrafficInboundServiceItem { service_name: string; service_port: number | null; total_bytes: number; speed_mbps: number; percentage: number; }
+export interface TrafficInboundServiceItem extends ByteSplit { service_name: string; service_port: number | null; speed_mbps: number; percentage: number; }
 export interface TrafficInboundSummary {
   total_bytes: number;
   total_upload: number;
@@ -559,7 +563,7 @@ export interface TrafficInboundSummary {
   top_src_as_country: TrafficFlowASCountryItem[];
   top_clients: TrafficFlowClientItem[];
   top_servers: TrafficFlowServerItem[];
-  protocol_dist: { protocol: string; total_bytes: number }[];
+  protocol_dist: ({ protocol: string } & ByteSplit)[];
   egress_breakdown: TrafficFlowEgressItem[];
   ingress_breakdown: TrafficFlowEgressItem[];
 }
@@ -577,9 +581,9 @@ export interface TrafficInternalSummary {
   top_services: TrafficInboundServiceItem[];
   top_clients: TrafficFlowClientItem[];
   top_servers: TrafficFlowServerItem[];
-  ingress_breakdown: { interface: string; total_bytes: number }[];
+  ingress_breakdown: ({ interface: string } & ByteSplit)[];
   egress_breakdown: TrafficFlowEgressItem[];
-  protocol_dist: { protocol: string; total_bytes: number }[];
+  protocol_dist: ({ protocol: string } & ByteSplit)[];
 }
 export interface TrafficInternalChartData { chart_data: Record<string, any>[]; service_names: string[]; bucket_seconds?: number; }
 export interface TrafficInternalTableRecord { client_ip: string; server_ip: string; service: string; bytes: number; upload_bytes?: number; download_bytes?: number; packets: number; sessions: number; }
