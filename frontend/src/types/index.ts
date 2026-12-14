@@ -194,6 +194,7 @@ export interface TrafficFlowTableData { records: TrafficFlowTableRecord[]; after
 // ── Raw Flow Record ─────────────────────────────────────────────
 
 export interface RawFlowRecord {
+  doc_id?: string;  // OpenSearch _id — opens the row detail
   timestamp: string;
   client_ip: string;
   server_ip: string;

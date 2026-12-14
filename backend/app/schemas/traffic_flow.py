@@ -141,6 +141,7 @@ class TrafficTableResponse(BaseModel):
 
 
 class RawFlowRecord(BaseModel):
+    doc_id: str = ""  # OpenSearch _id — opens the row detail (GET /traffic/raw/doc/{doc_id})
     timestamp: str  # ISO 8601
     client_ip: str
     server_ip: str
@@ -164,6 +165,18 @@ class RawFlowRecord(BaseModel):
     tech: str = ""       # multi-valued in source; comma-joined
     url: str = ""        # FortiGuard app-control URL; rendered as a "check via link" anchor
     behavior: list[str] = []  # multi-valued; rendered as tags (absent when app has no behavior)
+
+
+# A flow field's value: scalar, or a list for multi-valued fields (tags, tech, behavior).
+RawFieldValue = str | int | float | bool | None | list[str | int | float | bool | None]
+
+
+class RawFlowDocument(BaseModel):
+    """Raw Data row detail: one flow document, flattened to dotted field paths.
+    Only the explicit RAW_DOC_FIELDS allow-list (opensearch/traffic_flow.py) is returned."""
+    index: str
+    id: str
+    fields: dict[str, RawFieldValue]
 
 
 # ── SANKEY RESPONSE ──────────────────────────────────────────────

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo, useEffect } from "react";
+import { Fragment, useState, useMemo, useEffect } from "react";
 import useSWR from "swr";
 import { swrFetcher, getAccessToken, hasMinRole } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -15,6 +15,7 @@ import {
 } from "@/lib/constants";
 import { TagFilterField, splitChips, withChip } from "@/components/TagFilterField";
 import { useFilterContextMenu, ipTargets, type FilterTarget } from "@/components/FilterContextMenu";
+import { RawDocDetail } from "@/components/RawDocDetail";
 import type { RawFlowRecord, APIResponse } from "@/types";
 
 // ── Constants ────────────────────────────────────────────────────
@@ -101,6 +102,8 @@ export default function RawDataPage() {
   const [siteName, setSiteName] = useState("Site_FGT-DC");
   const [pathFilter, setPathFilter] = useState("internet");
   const [direction, setDirection] = useState(""); // upload, download
+  // Row opened in the Discover-style detail (its OpenSearch _id); one at a time.
+  const [expandedId, setExpandedId] = useState<string | null>(null);
 
   // Right-click a cell value → applied at once (mirrored into the panel draft), back to page 1.
   function addFilter(field: string, value: string, exclude: boolean) {
@@ -184,15 +187,16 @@ export default function RawDataPage() {
 
   // Auto-refresh: slide the preset window to "now" every interval, on page 1 only — on later
   // pages the search_after cursor belongs to the old window, so a slide would shift the rows.
+  // Paused while a row's detail is open, so the row being read doesn't slide away.
   useEffect(() => {
-    if (refreshInterval <= 0 || pageIndex !== 0) return;
+    if (refreshInterval <= 0 || pageIndex !== 0 || expandedId) return;
     const id = setInterval(() => {
       const now = Date.now();
       setGteMs(now - presetSeconds * 1000);
       setLteMs(now);
     }, refreshInterval);
     return () => clearInterval(id);
-  }, [refreshInterval, pageIndex, presetSeconds]);
+  }, [refreshInterval, pageIndex, presetSeconds, expandedId]);
 
   const isTimeout = (error as any)?.code === "TIMEOUT";
   const records = data?.data || [];
@@ -362,7 +366,7 @@ export default function RawDataPage() {
           <select
             value={refreshInterval}
             onChange={(e) => setRefreshInterval(Number(e.target.value))}
-            title={refreshInterval > 0 && pageIndex > 0 ? "Auto-refresh pauses on pages after the first" : "Auto-refresh"}
+            title={refreshInterval > 0 && (pageIndex > 0 || expandedId) ? "Auto-refresh pauses on pages after the first and while a row is expanded" : "Auto-refresh"}
             className="h-7 px-2 text-xs border border-border/60 dark:border-border/40 rounded-md bg-card text-muted-foreground cursor-pointer shadow-sm dark:shadow-none dark:ring-1 dark:ring-white/20"
           >
             {REFRESH_INTERVALS.map((ri) => (
@@ -501,6 +505,7 @@ export default function RawDataPage() {
           <table className="w-full text-xs">
             <thead>
               <tr className="border-b bg-muted/50">
+                <th className="w-6" aria-label="Expand" />
                 {visibleCols.map((col) => (
                   <th
                     key={col.key}
@@ -515,6 +520,7 @@ export default function RawDataPage() {
               {isLoading && !data ? (
                 Array.from({ length: Math.min(pageSize, 50) }).map((_, i) => (
                   <tr key={i} className="border-b last:border-0 animate-pulse">
+                    <td />
                     {visibleCols.map((col) => (
                       <td key={col.key} className="py-3 px-3">
                         <div className="h-3 bg-muted rounded w-full" />
@@ -524,14 +530,30 @@ export default function RawDataPage() {
                 ))
               ) : records.length === 0 ? (
                 <tr>
-                  <td colSpan={visibleCols.length} className="py-12 text-center text-muted-foreground">
+                  <td colSpan={visibleCols.length + 1} className="py-12 text-center text-muted-foreground">
                     No data can be see, because not have data on index.
                   </td>
                 </tr>
               ) : (
                 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                (records as any[]).map((row: any, i: number) => (
-                  <tr key={i} className="border-b last:border-0 hover:bg-muted/30 transition-colors">
+                (records as any[]).map((row: any, i: number) => {
+                  const open = !!row.doc_id && expandedId === row.doc_id;
+                  return (
+                  <Fragment key={row.doc_id || i}>
+                  <tr
+                    className={cn(
+                      "border-b last:border-0 hover:bg-muted/30 transition-colors",
+                      row.doc_id && "cursor-pointer",
+                      open && "bg-muted/40",
+                    )}
+                    onClick={(e) => {
+                      // Links/buttons keep their own click; a drag-select (copying a cell) is not a toggle.
+                      if (!row.doc_id || (e.target as HTMLElement).closest("a,button")) return;
+                      if (window.getSelection()?.toString()) return;
+                      setExpandedId(open ? null : row.doc_id);
+                    }}
+                  >
+                    <td className="pl-2 text-muted-foreground select-none">{row.doc_id ? (open ? "▾" : "▸") : ""}</td>
                     {visibleCols.map((col) => {
                       const val = row[col.key];
                       const targets = cellTargets(col.key, val);
@@ -653,7 +675,22 @@ export default function RawDataPage() {
                       );
                     })}
                   </tr>
-                ))
+                  {open && (
+                    <tr className="border-b">
+                      <td colSpan={visibleCols.length + 1} className="p-0">
+                        <RawDocDetail
+                          docId={row.doc_id}
+                          tsMs={new Date(row.timestamp).getTime()}
+                          siteName={siteName}
+                          onFilter={addFilter}
+                          onClose={() => setExpandedId(null)}
+                        />
+                      </td>
+                    </tr>
+                  )}
+                  </Fragment>
+                  );
+                })
               )}
             </tbody>
           </table>

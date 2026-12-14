@@ -948,6 +948,83 @@ def _as_list(v: Any) -> list[str]:
     return [str(v)] if v else []
 
 
+# Every field mapped in fortigate-appid-flow-* (DC + DRC, checked 2026-12-14). The Raw Data
+# row detail shows exactly these — an explicit list, not _source: true (Q-03), so a field the
+# parser starts writing later appears only once it is added here.
+RAW_DOC_FIELDS: tuple[str, ...] = (
+    "@timestamp", "dst.nat.ip", "dst.nat.port", "flow.appid.enriched_at", "flow.appid.source",
+    "flow.application.behavior", "flow.application.category",
+    "flow.application.classification_method", "flow.application.engine_id", "flow.application.id",
+    "flow.application.name", "flow.application.port_hint", "flow.application.risk",
+    "flow.application.tech", "flow.application.url", "flow.application.vendor", "flow.bytes",
+    "flow.bytes_human", "flow.client.as.country", "flow.client.as.number", "flow.client.as.org",
+    "flow.client.bytes", "flow.client.criticality", "flow.client.env", "flow.client.host.name",
+    "flow.client.ip.addr", "flow.client.ip.nat.addr", "flow.client.l4.port.id",
+    "flow.client.network.name", "flow.client.os", "flow.client.owner", "flow.client.role.asset",
+    "flow.client.role.user", "flow.client.site", "flow.client.tags", "flow.client.zone",
+    "flow.connection_id", "flow.correlation_bucket", "flow.correlation_direction",
+    "flow.correlation_id", "flow.dst.as.country", "flow.dst.as.number", "flow.dst.as.org",
+    "flow.dst.ip.addr", "flow.dst.l4.port.id", "flow.end.ms", "flow.export.ip.addr",
+    "flow.in.netif.alias", "flow.in.netif.descr", "flow.in.netif.index", "flow.in.netif.name",
+    "flow.in.netif.sec.zone.name", "flow.in.netif.tags", "flow.in.netif.type.name",
+    "flow.locality", "flow.out.netif.alias", "flow.out.netif.descr", "flow.out.netif.index",
+    "flow.out.netif.name", "flow.out.netif.sec.zone.name", "flow.out.netif.tags",
+    "flow.out.netif.type.name", "flow.packets", "flow.packets_human", "flow.server.as.country",
+    "flow.server.as.number", "flow.server.as.org", "flow.server.bytes", "flow.server.criticality",
+    "flow.server.env", "flow.server.host.name", "flow.server.ip.addr", "flow.server.ip.nat.addr",
+    "flow.server.l4.port.id", "flow.server.network.name", "flow.server.os", "flow.server.owner",
+    "flow.server.role.asset", "flow.server.role.user", "flow.server.site", "flow.server.tags",
+    "flow.server.zone", "flow.src.as.country", "flow.src.as.number", "flow.src.as.org",
+    "flow.src.ip.addr", "flow.src.l4.port.id", "flow.start.ms", "flow.traffic.direction",
+    "flow.traffic.path", "l4.proto.name", "src.nat.ip", "src.nat.port", "timestamp_export",
+    "user.name",
+)
+
+
+def _flatten_source(src: dict, prefix: str = "") -> dict[str, Any]:
+    """_source → {dotted.path: value}. Flow docs store dotted keys flat, but an object-shaped
+    field would still flatten to the same path."""
+    out: dict[str, Any] = {}
+    for k, v in src.items():
+        path = f"{prefix}{k}"
+        if isinstance(v, dict):
+            out.update(_flatten_source(v, path + "."))
+        else:
+            out[path] = v
+    return out
+
+
+async def raw_flow_document(
+    doc_id: str,
+    ts_ms: int,
+    site_name: str = "Site_FGT-DC",
+    client: AsyncOpenSearch | None = None,
+) -> dict | None:
+    """One flow document by _id, for the Raw Data row detail (Discover-style).
+    Q-01: bounded to ±1s around the row's @timestamp; Q-03: RAW_DOC_FIELDS only.
+    Returns {index, id, fields: {dotted.path: value}} sorted by field, or None if not found."""
+    if client is None:
+        client = _get_client(site_name)
+    body = {
+        "size": 1,
+        "query": {"bool": {"filter": [
+            _time_range(ts_ms - 1000, ts_ms + 1000),
+            {"ids": {"values": [doc_id]}},
+        ]}},
+        "_source": {"includes": list(RAW_DOC_FIELDS)},
+    }
+    hits = (await safe_search(client, FLOW_INDEX, body)).get("hits", {}).get("hits", [])
+    if not hits:
+        return None
+    allowed = set(RAW_DOC_FIELDS)
+    flat = _flatten_source(hits[0].get("_source") or {})
+    return {
+        "index": hits[0].get("_index", ""),
+        "id": hits[0].get("_id", doc_id),
+        "fields": {k: flat[k] for k in sorted(flat) if k in allowed},
+    }
+
+
 async def raw_flows(
     client: AsyncOpenSearch | None = None,
     gte_ms: int = 0,
@@ -1089,6 +1166,7 @@ async def raw_flows(
     for hit in hits:
         src = hit["_source"]
         records.append({
+            "doc_id": hit.get("_id", ""),
             "timestamp": src.get("@timestamp", ""),
             "client_ip": src.get("flow.client.ip.addr", ""),
             "server_ip": src.get("flow.server.ip.addr", ""),

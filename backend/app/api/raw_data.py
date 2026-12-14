@@ -8,13 +8,13 @@ from __future__ import annotations
 import time
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from app.api.auth import require_role
 from app.api._safe import build_meta
 from app.opensearch import traffic_flow as tf_qb
 from app.opensearch.query import track_degradation
 from app.schemas.common import APIResponse
-from app.schemas.traffic_flow import RawFlowRecord
+from app.schemas.traffic_flow import RawFlowDocument, RawFlowRecord
 
 router = APIRouter(prefix="/api/v1/traffic", tags=["Raw Data"])
 
@@ -141,6 +141,7 @@ async def get_raw_flows(
 
     records = [
         RawFlowRecord(
+            doc_id=r.get("doc_id", ""),
             timestamp=r["timestamp"],
             client_ip=r["client_ip"],
             server_ip=r["server_ip"],
@@ -179,3 +180,20 @@ async def get_raw_flows(
             search_after=result.get("search_after"),  # cursor for next page
         ),
     )
+
+@router.get("/raw/doc/{doc_id}", response_model=APIResponse[RawFlowDocument])
+async def get_raw_flow_document(
+    doc_id: str = Path(..., min_length=1, max_length=128, description="OpenSearch _id of the row"),
+    ts_ms: int = Query(..., description="The row's @timestamp (epoch ms) — bounds the lookup"),
+    site_name: str = Query(default="Site_FGT-DC", description="Site: Site_FGT-DC, Site_FGT-DRC, Site_FGT_Office"),
+    current_user=Depends(require_role("operator")),
+):
+    """Raw Data row detail: every field of one flow document (Discover-style), limited to the
+    explicit RAW_DOC_FIELDS allow-list (Q-03) and mapped to RawFlowDocument."""
+    t0 = time.monotonic()
+    degraded = track_degradation()
+    doc = await tf_qb.raw_flow_document(doc_id=doc_id, ts_ms=ts_ms, site_name=site_name)
+    if doc is None:
+        raise HTTPException(status_code=404, detail="Flow document not found")
+    elapsed = int((time.monotonic() - t0) * 1000)
+    return APIResponse.ok(data=RawFlowDocument(**doc), meta=build_meta(elapsed, degraded))
