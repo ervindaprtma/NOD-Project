@@ -33,6 +33,8 @@ interface VPNSessionHistoryItem {
   bytes_in: number;
   bytes_out: number;
   status: string;
+  remote_ip: string;  // client's public IP (SSL remote_ip / IPsec remote_gw_ip)
+  vpn_ip: string;     // tunnel IP assigned to the client
 }
 
 type SectionId = "ssl" | "ipsec";
@@ -452,6 +454,8 @@ function SessionHistoryTable({
             <th className={`text-left ${cell}`}>Username</th>
             <th className={`text-left ${cell}`}>Type</th>
             <th className={`text-left ${cell}`}>Device</th>
+            <th className={`text-left ${cell}`}>Remote IP</th>
+            <th className={`text-left ${cell}`}>VPN IP Assigned</th>
             <th className={`text-left ${cell}`}>Session Started</th>
             <th className={`text-left ${cell}`}>Last Seen</th>
             <th className={`text-right ${cell}`}>Bytes In</th>
@@ -463,14 +467,14 @@ function SessionHistoryTable({
           {loading ? (
             Array.from({ length: 4 }).map((_, i) => (
               <tr key={i} className="border-b animate-pulse">
-                {[1, 2, 3, 4, 5, 6, 7, 8].map((j) => (
+                {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((j) => (
                   <td key={j} className={cell}><div className="h-3 bg-muted rounded" /></td>
                 ))}
               </tr>
             ))
           ) : !items || items.length === 0 ? (
             <tr>
-              <td colSpan={8} className="py-10 text-center text-muted-foreground">
+              <td colSpan={10} className="py-10 text-center text-muted-foreground">
                 No VPN sessions in this range
               </td>
             </tr>
@@ -489,6 +493,8 @@ function SessionHistoryTable({
                   </span>
                 </td>
                 <td className={`${cell} font-mono text-[11px]`}>{h.device || "—"}</td>
+                <td className={`${cell} font-mono text-[11px]`}>{h.remote_ip || "—"}</td>
+                <td className={`${cell} font-mono text-[11px]`}>{h.vpn_ip || "—"}</td>
                 <td className={`${cell} font-mono text-[11px]`}>{fmtTs(h.session_started)}</td>
                 <td className={`${cell} font-mono text-[11px]`}>{fmtTs(h.last_seen)}</td>
                 <td className={`${cell} text-right font-mono`}>{formatBytes(h.bytes_in)}</td>

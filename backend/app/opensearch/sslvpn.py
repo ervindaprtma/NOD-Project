@@ -35,6 +35,7 @@ def sessionize(
     bucket_ms: int = _BUCKET_MS,
     bytes_by_bucket: dict[tuple[str, str], dict[int, tuple[int, int]]] | None = None,
     dur_by_bucket: dict[tuple[str, str], dict[int, int]] | None = None,
+    ip_by_bucket: dict[tuple[str, str], dict[int, tuple[str, str]]] | None = None,
 ) -> list[dict]:
     """Split each user's minute-bucket timestamps into sessions.
 
@@ -48,7 +49,8 @@ def sessionize(
     Pure — no cluster. `user_buckets` maps (username, device) -> list of
     date_histogram bucket-start epoch-ms; keying on device keeps a user's sessions
     on different FortiGates separate. Returns one dict per session:
-    {username, device, session_started, last_seen, bytes_in, bytes_out, status}.
+    {username, device, session_started, last_seen, bytes_in, bytes_out, status,
+    remote_ip, vpn_ip}; the IPs come from `ip_by_bucket` (latest bucket that has one).
     """
     sessions: list[dict] = []
     for key, raw in user_buckets.items():
@@ -56,6 +58,7 @@ def sessionize(
         if not stamps:
             continue
         durs = (dur_by_bucket or {}).get(key, {})
+        ips = (ip_by_bucket or {}).get(key, {})
         run = [stamps[0]]
         run_capped = False   # was the current run's start created by a 9h cap split?
         for ts in stamps[1:]:
@@ -68,7 +71,7 @@ def sessionize(
             over_max = ts - run[0] > SESSION_MAX_MS
             if real_split or over_max:
                 sessions.append(_session(key, run, now_ms, gap_ms, bucket_ms,
-                                         bytes_by_bucket, durs, run_capped))
+                                         bytes_by_bucket, durs, run_capped, ips))
                 run = [ts]
                 # A pure cap split is the SAME login continuing — its duration still
                 # points at the original login, so don't use it for the exact start.
@@ -76,11 +79,12 @@ def sessionize(
             else:
                 run.append(ts)
         sessions.append(_session(key, run, now_ms, gap_ms, bucket_ms,
-                                 bytes_by_bucket, durs, run_capped))
+                                 bytes_by_bucket, durs, run_capped, ips))
     return sessions
 
 
-def _session(key, run, now_ms, gap_ms, bucket_ms, bytes_by_bucket, durs=None, capped=False) -> dict:
+def _session(key, run, now_ms, gap_ms, bucket_ms, bytes_by_bucket, durs=None, capped=False,
+             ips=None) -> dict:
     username, device = key
     last_seen = run[-1] + bucket_ms          # bucket start + interval ≈ last activity edge
     started = run[0]
@@ -97,6 +101,14 @@ def _session(key, run, now_ms, gap_ms, bucket_ms, bytes_by_bucket, durs=None, ca
         if vals:                              # counter is cumulative per session -> the run's max
             b_in = max(v[0] for v in vals)
             b_out = max(v[1] for v in vals)
+    # One login keeps its IPs; take the newest bucket that reported each one.
+    remote_ip = vpn_ip = ""
+    for t in reversed(run):
+        r, v = (ips or {}).get(t, ("", ""))
+        remote_ip = remote_ip or r
+        vpn_ip = vpn_ip or v
+        if remote_ip and vpn_ip:
+            break
     return {
         "username": username,
         "device": device,
@@ -105,6 +117,8 @@ def _session(key, run, now_ms, gap_ms, bucket_ms, bytes_by_bucket, durs=None, ca
         "bytes_in": b_in,
         "bytes_out": b_out,
         "status": "active" if last_seen >= now_ms - gap_ms else "ended",
+        "remote_ip": remote_ip,
+        "vpn_ip": vpn_ip,
     }
 
 
@@ -118,18 +132,22 @@ async def fetch_session_buckets(
     bytes_out_field: str,
     bucket: str = "60s",
     dur_field: str | None = None,
+    ip_fields: tuple[str, str] | None = None,
 ) -> tuple[
     dict[tuple[str, str], list[int]],
     dict[tuple[str, str], dict[int, tuple[int, int]]],
     dict[tuple[str, str], dict[int, int]],
+    dict[tuple[str, str], dict[int, tuple[str, str]]],
 ]:
     """Composite agg over (username, device, 60s bucket) — paginates, so it never
     trips search.max_buckets no matter how many users are online. Keyed by
     (username, device) so a user's sessions on different FortiGates stay separate.
-    When `dur_field` is given, also captures the max session age per bucket."""
+    When `dur_field` is given, also captures the max session age per bucket; when
+    `ip_fields` (remote, vpn keyword fields) is given, the IPs seen in each bucket."""
     times: dict[tuple[str, str], list[int]] = defaultdict(list)
     byb: dict[tuple[str, str], dict[int, tuple[int, int]]] = defaultdict(dict)
     durs: dict[tuple[str, str], dict[int, int]] = defaultdict(dict)
+    ips: dict[tuple[str, str], dict[int, tuple[str, str]]] = defaultdict(dict)
     after: dict | None = None
     for _ in range(500):  # ponytail: hard page cap so a broken after_key can't loop forever
         sub_aggs: dict = {
@@ -138,6 +156,9 @@ async def fetch_session_buckets(
         }
         if dur_field:
             sub_aggs["dur"] = {"max": {"field": dur_field}}
+        if ip_fields:
+            sub_aggs["rip"] = {"terms": {"field": ip_fields[0], "size": 1}}
+            sub_aggs["vip"] = {"terms": {"field": ip_fields[1], "size": 1}}
         comp: dict = {
             "composite": {
                 "size": 1000,
@@ -170,10 +191,14 @@ async def fetch_session_buckets(
                 dv = (b.get("dur") or {}).get("value")
                 if dv is not None:
                     durs[key][ts] = int(dv)
+            if ip_fields:
+                rb = (b.get("rip") or {}).get("buckets") or []
+                vb = (b.get("vip") or {}).get("buckets") or []
+                ips[key][ts] = (rb[0]["key"] if rb else "", vb[0]["key"] if vb else "")
         after = agg.get("after_key")
         if not after or not buckets:
             break
-    return times, byb, durs
+    return times, byb, durs, ips
 
 
 def sslvpn_measurement_for_site(site_name: str | None) -> str:
@@ -466,15 +491,16 @@ async def sslvpn_session_history(
     """
     if client is None:
         client = get_dc_client()
-    times, byb, durs = await fetch_session_buckets(
+    times, byb, durs, ips = await fetch_session_buckets(
         client, "telegraf-index*",
         [{"term": {"measurement_name.keyword": site_name}}],
         gte_ms, lte_ms,
         f"{site_name}.bytes_in", f"{site_name}.bytes_out",
         bucket=bucket, dur_field=f"{site_name}.session_duration",
+        ip_fields=(f"{site_name}.remote_ip.keyword", f"{site_name}.vpn_ip.keyword"),
     )
     return sessionize(times, now_ms if now_ms is not None else lte_ms,
-                      gap_ms, _BUCKET_MS_OF.get(bucket, _BUCKET_MS), byb, durs)
+                      gap_ms, _BUCKET_MS_OF.get(bucket, _BUCKET_MS), byb, durs, ips)
 
 
 async def user_bandwidth_timeline(

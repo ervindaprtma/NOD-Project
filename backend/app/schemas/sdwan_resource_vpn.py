@@ -177,6 +177,8 @@ class VPNSessionHistoryItem(BaseModel):
     bytes_in: int = 0
     bytes_out: int = 0
     status: str  # "active" | "ended"
+    remote_ip: str = ""  # client's public IP (SSL remote_ip / IPsec remote_gw_ip)
+    vpn_ip: str = ""     # tunnel IP assigned to the client (SSL vpn_ip / IPsec assigned_ip)
 
 
 # ── HA Cluster Status ───────────────────────────────────────────
