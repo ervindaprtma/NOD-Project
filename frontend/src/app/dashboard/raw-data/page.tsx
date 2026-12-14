@@ -1,10 +1,18 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
 import useSWR from "swr";
 import { swrFetcher, getAccessToken, hasMinRole } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import { TIME_PRESETS, formatBytes, getDefaultTimeRange, formatDateTime } from "@/lib/constants";
+import {
+  TIME_PRESETS,
+  REFRESH_INTERVALS,
+  DEFAULT_REFRESH_MS,
+  DEFAULT_TIME_SECONDS,
+  formatBytes,
+  getDefaultTimeRange,
+  formatDateTime,
+} from "@/lib/constants";
 import { TagFilterField, splitChips, withChip } from "@/components/TagFilterField";
 import { useFilterContextMenu, ipTargets, type FilterTarget } from "@/components/FilterContextMenu";
 import type { RawFlowRecord, APIResponse } from "@/types";
@@ -84,7 +92,8 @@ export default function RawDataPage() {
   const [gteMs, setGteMs] = useState(defaultRange.gte_ms);
   const [lteMs, setLteMs] = useState(defaultRange.lte_ms);
   const [selectedPreset, setSelectedPreset] = useState("15m");
-  const [autoRefresh, setAutoRefresh] = useState(false);
+  const [presetSeconds, setPresetSeconds] = useState(DEFAULT_TIME_SECONDS);
+  const [refreshInterval, setRefreshInterval] = useState(DEFAULT_REFRESH_MS);
   const [pageSize, setPageSize] = useState(25);
   const [filters, setFilters] = useState<FilterState>(defaultFilters);
   const [draftFilters, setDraftFilters] = useState<FilterState>(defaultFilters);
@@ -169,8 +178,21 @@ export default function RawDataPage() {
         ).toString()}`
       : null,
     swrFetcher,
-    { refreshInterval: autoRefresh ? 60_000 : 0 }
+    // The window slides below, which changes the key; keep the old rows on screen meanwhile.
+    { keepPreviousData: true }
   );
+
+  // Auto-refresh: slide the preset window to "now" every interval, on page 1 only — on later
+  // pages the search_after cursor belongs to the old window, so a slide would shift the rows.
+  useEffect(() => {
+    if (refreshInterval <= 0 || pageIndex !== 0) return;
+    const id = setInterval(() => {
+      const now = Date.now();
+      setGteMs(now - presetSeconds * 1000);
+      setLteMs(now);
+    }, refreshInterval);
+    return () => clearInterval(id);
+  }, [refreshInterval, pageIndex, presetSeconds]);
 
   const isTimeout = (error as any)?.code === "TIMEOUT";
   const records = data?.data || [];
@@ -202,7 +224,7 @@ export default function RawDataPage() {
     setGteMs(now - seconds * 1000);
     setLteMs(now);
     setSelectedPreset(label);
-    setAutoRefresh(true);
+    setPresetSeconds(seconds);
     resetPagination();
   }
 
@@ -337,6 +359,18 @@ export default function RawDataPage() {
               </button>
             ))}
           </div>
+          <select
+            value={refreshInterval}
+            onChange={(e) => setRefreshInterval(Number(e.target.value))}
+            title={refreshInterval > 0 && pageIndex > 0 ? "Auto-refresh pauses on pages after the first" : "Auto-refresh"}
+            className="h-7 px-2 text-xs border border-border/60 dark:border-border/40 rounded-md bg-card text-muted-foreground cursor-pointer shadow-sm dark:shadow-none dark:ring-1 dark:ring-white/20"
+          >
+            {REFRESH_INTERVALS.map((ri) => (
+              <option key={ri.value} value={ri.value}>
+                {ri.label === "Off" ? "⏸ Off" : `↻ ${ri.label}`}
+              </option>
+            ))}
+          </select>
           <span className="text-xs text-muted-foreground">
             {queryTook != null ? `${queryTook}ms` : ""}
           </span>
@@ -478,7 +512,7 @@ export default function RawDataPage() {
               </tr>
             </thead>
             <tbody>
-              {isLoading ? (
+              {isLoading && !data ? (
                 Array.from({ length: Math.min(pageSize, 50) }).map((_, i) => (
                   <tr key={i} className="border-b last:border-0 animate-pulse">
                     {visibleCols.map((col) => (
