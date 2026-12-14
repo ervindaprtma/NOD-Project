@@ -283,26 +283,30 @@ async def ipsec_session_history(
             c, "ipsec-*", [_NOT_PLACEHOLDER_USER], gte_ms, lte_ms,
             "ipsec_normalized.bytes_in", "ipsec_normalized.bytes_out",
             bucket=bucket, dur_field="ipsec_normalized.session_duration_seconds",
+            ip_fields=("tag.remote_gw_ip.keyword", "tag.assigned_ip.keyword"),
         )
 
     if client is not None:
-        times, byb, durs = await _fetch(client)
+        times, byb, durs, ips = await _fetch(client)
         return sessionize(times, now_ms if now_ms is not None else lte_ms,
-                          gap_ms, _BUCKET_MS_OF.get(bucket, _BUCKET_MS), byb, durs)
+                          gap_ms, _BUCKET_MS_OF.get(bucket, _BUCKET_MS), byb, durs, ips)
 
     m_times: dict[tuple[str, str], list[int]] = {}
     m_byb: dict[tuple[str, str], dict[int, tuple[int, int]]] = {}
     m_durs: dict[tuple[str, str], dict[int, int]] = {}
+    m_ips: dict[tuple[str, str], dict[int, tuple[str, str]]] = {}
     for get_client in ipsec_client_factories():
         try:
-            t2, b2, d2 = await _fetch(get_client())
+            t2, b2, d2, i2 = await _fetch(get_client())
             for k, v in t2.items():
                 m_times.setdefault(k, []).extend(v)
             for k, bv in b2.items():
                 m_byb.setdefault(k, {}).update(bv)
             for k, dv in d2.items():
                 m_durs.setdefault(k, {}).update(dv)
+            for k, iv in i2.items():
+                m_ips.setdefault(k, {}).update(iv)
         except Exception:  # a cluster without an ipsec-* index just contributes nothing
             pass
     return sessionize(m_times, now_ms if now_ms is not None else lte_ms,
-                      gap_ms, _BUCKET_MS_OF.get(bucket, _BUCKET_MS), m_byb, m_durs)
+                      gap_ms, _BUCKET_MS_OF.get(bucket, _BUCKET_MS), m_byb, m_durs, m_ips)

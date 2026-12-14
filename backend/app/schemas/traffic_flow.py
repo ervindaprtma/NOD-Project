@@ -21,75 +21,67 @@ SITE_FLOW_CONFIG: dict[str, tuple[str, str]] = {
 # ── WIDGET ITEMS ─────────────────────────────────────────────────
 
 
-class TopAppItem(BaseModel):
-    app_name: str
+class ByteSplit(BaseModel):
+    """True total/upload/download bytes of one Top-N item. The summary `metric` param only
+    re-ranks the list; the page shows whichever of the three its View selects."""
     total_bytes: int
+    upload_bytes: int = 0
+    download_bytes: int = 0
+
+
+class TopAppItem(ByteSplit):
+    app_name: str
     speed_mbps: float
     percentage: float
 
 
-class AppCategoryItem(BaseModel):
+class AppCategoryItem(ByteSplit):
     category_name: str
-    total_bytes: int
     count: int
 
 
-class TopASOrgItem(BaseModel):
+class TopASOrgItem(ByteSplit):
     org_name: str
-    total_bytes: int
 
 
-class TopASCountryItem(BaseModel):
+class TopASCountryItem(ByteSplit):
     country: str
-    total_bytes: int
     flag_code: str = ""
 
 
-class TopClientItem(BaseModel):
+class TopClientItem(ByteSplit):
     ip: str
-    total_bytes: int
-    upload_bytes: int = 0
-    download_bytes: int = 0
 
 
-class TopServerItem(BaseModel):
+class TopServerItem(ByteSplit):
     ip: str
-    total_bytes: int
-    upload_bytes: int = 0
-    download_bytes: int = 0
     hostname: str = ""
 
 
-class ProtocolDistItem(BaseModel):
+class ProtocolDistItem(ByteSplit):
     protocol: str
-    total_bytes: int
     percentage: float
 
 
-class EgressBreakdownItem(BaseModel):
+class EgressBreakdownItem(ByteSplit):
     interface: str
-    total_bytes: int
 
 
-class TopSrcASOrgItem(BaseModel):
+class TopSrcASOrgItem(ByteSplit):
     org_name: str
-    total_bytes: int
 
 
 # AppID enrichment (parser v4.7.4+) — Internet path only.
-class TopVendorItem(BaseModel):
+class TopVendorItem(ByteSplit):
     vendor: str
-    total_bytes: int
 
 
-class TopTechItem(BaseModel):
+class TopTechItem(ByteSplit):
     tech: str
-    total_bytes: int
 
 
-class TopRiskItem(BaseModel):
+class TopRiskItem(ByteSplit):
     risk: str
-    total_bytes: int
 
 
 # ── SUMMARY RESPONSE ────────────────────────────────────────────
@@ -149,6 +141,7 @@ class TrafficTableResponse(BaseModel):
 
 
 class RawFlowRecord(BaseModel):
+    doc_id: str = ""  # OpenSearch _id — opens the row detail (GET /traffic/raw/doc/{doc_id})
     timestamp: str  # ISO 8601
     client_ip: str
     server_ip: str
@@ -172,6 +165,18 @@ class RawFlowRecord(BaseModel):
     tech: str = ""       # multi-valued in source; comma-joined
     url: str = ""        # FortiGuard app-control URL; rendered as a "check via link" anchor
     behavior: list[str] = []  # multi-valued; rendered as tags (absent when app has no behavior)
+
+
+# A flow field's value: scalar, or a list for multi-valued fields (tags, tech, behavior).
+RawFieldValue = str | int | float | bool | None | list[str | int | float | bool | None]
+
+
+class RawFlowDocument(BaseModel):
+    """Raw Data row detail: one flow document, flattened to dotted field paths.
+    Only the explicit RAW_DOC_FIELDS allow-list (opensearch/traffic_flow.py) is returned."""
+    index: str
+    id: str
+    fields: dict[str, RawFieldValue]
 
 
 # ── SANKEY RESPONSE ──────────────────────────────────────────────

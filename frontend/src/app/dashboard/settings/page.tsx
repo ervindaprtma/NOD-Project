@@ -9,6 +9,8 @@ import { cn } from "@/lib/utils";
 import type { NotificationChannelRead, MaintenanceWindow } from "@/types";
 import { MessageTemplatesTab } from "./MessageTemplatesTab";
 import { SystemHealthTab } from "./SystemHealthTab";
+import { formatDateTime } from "@/lib/constants";
+import DateTimeInput from "@/components/panels/DateTimeInput";
 
 // All tabs are visible to all roles — but the admin-only tabs
 // (notifications, maintenance) only render their forms if the
@@ -415,7 +417,7 @@ function NotificationChannelsTab({
                       <p className="font-medium capitalize">{channel}</p>
                       <p className="text-xs text-muted-foreground">
                         {cfg?.enabled ? "Active" : "Disabled"}
-                        {cfg?.updated_at && ` · updated ${new Date(cfg.updated_at).toLocaleString()}`}
+                        {cfg?.updated_at && ` · updated ${formatDateTime(cfg.updated_at, { seconds: true })}`}
                       </p>
                     </div>
                   </div>
@@ -1246,19 +1248,19 @@ function MaintenanceWindowsTab({
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="text-xs font-medium">Starts At</label>
-              <input
-                type="datetime-local"
+              <DateTimeInput
                 value={newStart}
-                onChange={(e) => setNewStart(e.target.value)}
+                onChange={setNewStart}
+                aria-label="Starts at (dd-mm-yyyy HH:mm)"
                 className="w-full px-3 py-1.5 text-sm rounded-md border bg-background mt-1"
               />
             </div>
             <div>
               <label className="text-xs font-medium">Ends At</label>
-              <input
-                type="datetime-local"
+              <DateTimeInput
                 value={newEnd}
-                onChange={(e) => setNewEnd(e.target.value)}
+                onChange={setNewEnd}
+                aria-label="Ends at (dd-mm-yyyy HH:mm)"
                 className="w-full px-3 py-1.5 text-sm rounded-md border bg-background mt-1"
               />
             </div>
@@ -1316,8 +1318,8 @@ function MaintenanceWindowsTab({
                     <tr key={w.id} className="border-b last:border-0 hover:bg-muted/30 transition-colors">
                       <td className="py-3 px-3 font-medium">{w.site_name}</td>
                       <td className="py-3 px-3 text-xs text-muted-foreground">{w.reason || "—"}</td>
-                      <td className="py-3 px-3 text-[11px]">{start.toLocaleString()}</td>
-                      <td className="py-3 px-3 text-[11px]">{end.toLocaleString()}</td>
+                      <td className="py-3 px-3 text-[11px]">{formatDateTime(start, { seconds: true })}</td>
+                      <td className="py-3 px-3 text-[11px]">{formatDateTime(end, { seconds: true })}</td>
                       <td className="py-3 px-3 text-center">
                         <span className={cn("px-2 py-0.5 rounded-full text-[11px] font-medium", statusColor)}>
                           {status}

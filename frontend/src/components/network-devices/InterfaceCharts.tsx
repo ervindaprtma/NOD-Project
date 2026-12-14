@@ -57,6 +57,12 @@ export function InterfaceCharts({
   }));
 
   const unit = metric === "mb" ? "MB" : "Mbps";
+  // Short axis labels ("1.5 Gbps", "150 Mbps"): "1500.00 Mbps" is wider than the axis and its
+  // leading digits were clipped, so a high tick read lower than the ones below it.
+  const axisFmt = (v: number) =>
+    v >= 1000
+      ? `${+(v / 1000).toFixed(1)} ${metric === "mb" ? "GB" : "Gbps"}`
+      : `${+v.toFixed(v >= 10 ? 0 : 1)} ${unit}`;
   const categories = metric === "mbps" && chart?.speed_mbps ? ["In", "Out", "Util %"] : ["In", "Out"];
   // Drag-to-zoom maps the dragged pixels to epoch bounds via each datum's tsMs + bucket width.
   const bucketMs = rows.length > 1 ? (rows[1].tsMs - rows[0].tsMs) || 60_000 : 60_000;
@@ -98,6 +104,20 @@ export function InterfaceCharts({
             index="time"
             categories={categories}
             valueFormatter={(v) => `${v.toFixed(2)} ${unit}`}
+            yAxisFormatter={axisFmt}
+            yAxisWidth={72}
+            // Util % is a percentage of link speed, not Mbps: own axis (0–100 %, wider only if
+            // a sample goes over) and its own unit in the tooltip.
+            rightAxis={
+              categories.includes("Util %")
+                ? {
+                    categories: ["Util %"],
+                    valueFormatter: (v) => `${v.toFixed(2)} %`,
+                    axisFormatter: (v) => `${+v.toFixed(1)} %`,
+                    domain: [0, (dataMax: number) => Math.max(100, Math.ceil(dataMax))],
+                  }
+                : undefined
+            }
             showLegend
             className="h-full"
             bucketMs={bucketMs}

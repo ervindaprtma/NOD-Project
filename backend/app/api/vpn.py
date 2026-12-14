@@ -166,6 +166,8 @@ async def get_vpn_sessions_history(
             bytes_in=h["bytes_in"],
             bytes_out=h["bytes_out"],
             status=h["status"],
+            remote_ip=h["remote_ip"],
+            vpn_ip=h["vpn_ip"],
         )
         for h in ssl_hist
     ] + [
@@ -179,6 +181,8 @@ async def get_vpn_sessions_history(
             bytes_in=h["bytes_in"],
             bytes_out=h["bytes_out"],
             status=h["status"],
+            remote_ip=h["remote_ip"],
+            vpn_ip=h["vpn_ip"],
         )
         for h in ipsec_hist
     ]

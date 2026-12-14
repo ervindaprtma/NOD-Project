@@ -43,7 +43,7 @@ function resolveColor(color: string, index: number): string {
 }
 
 // ── Custom Tooltip ────────────────────────────────────────────────
-function DefaultTooltip({ active, payload, label, valueFormatter }: any) {
+function DefaultTooltip({ active, payload, label, valueFormatter, rightAxis }: any) {
   if (!active || !payload?.length) return null;
   return (
     <div className="rounded-lg border bg-background p-3 shadow-md text-xs">
@@ -56,7 +56,9 @@ function DefaultTooltip({ active, payload, label, valueFormatter }: any) {
           />
           <span className="text-muted-foreground">{entry.name}:</span>
           <span className="font-medium ml-auto">
-            {valueFormatter ? valueFormatter(entry.value) : entry.value?.toLocaleString()}
+            {rightAxis?.categories.includes(entry.dataKey)
+              ? rightAxis.valueFormatter(entry.value)
+              : valueFormatter ? valueFormatter(entry.value) : entry.value?.toLocaleString()}
           </span>
         </div>
       ))}
@@ -71,6 +73,9 @@ interface AreaChartProps {
   index: string;
   colors?: string[];
   valueFormatter?: (value: number) => string;
+  // Left Y-axis tick labels; defaults to valueFormatter. Use a short form when tooltip values are
+  // long, or the labels overflow the axis width and get clipped.
+  yAxisFormatter?: (value: number) => string;
   showLegend?: boolean;
   showGridLines?: boolean;
   showXAxis?: boolean;
@@ -92,6 +97,16 @@ interface AreaChartProps {
   bands?: { x1: any; x2: any; label?: string }[];
   // Vertical event markers — e.g. a device reboot.
   markers?: { x: any; label?: string }[];
+  // Optional second Y axis on the right for series in another unit (e.g. "Util %" next to
+  // Mbps). Those series use its formatter in the axis and the tooltip.
+  rightAxis?: {
+    categories: string[];
+    valueFormatter: (value: number) => string;
+    axisFormatter?: (value: number) => string;  // tick labels; defaults to valueFormatter
+    domain?: any[];
+  };
+  // Draw lines across empty buckets instead of leaving gaps (e.g. a series sampled every other bucket).
+  connectNulls?: boolean;
 }
 
 // ── AreaChart Component ───────────────────────────────────────────
@@ -101,6 +116,7 @@ export function AreaChart({
   index,
   colors,
   valueFormatter,
+  yAxisFormatter,
   showLegend = false,
   showGridLines = true,
   showXAxis = true,
@@ -116,7 +132,12 @@ export function AreaChart({
   bucketMs = 60_000,
   bands,
   markers,
+  rightAxis,
+  connectNulls = false,
 }: AreaChartProps) {
+  // Recharts ties reference areas/lines to a Y axis id; keep the default id when there is
+  // only one axis so existing charts are unchanged.
+  const leftId = rightAxis ? "left" : 0;
   const hatchId = useId().replace(/:/g, "");
   const [startIdx, setStartIdx] = useState<number | null>(null);
   const [endIdx, setEndIdx] = useState<number | null>(null);
@@ -194,6 +215,7 @@ export function AreaChart({
           {bands?.map((b, i) => (
             <ReferenceArea
               key={`band-${i}`}
+              yAxisId={leftId}
               x1={b.x1}
               x2={b.x2}
               strokeOpacity={0}
@@ -220,17 +242,31 @@ export function AreaChart({
           )}
           {showYAxis && (
             <YAxis
+              yAxisId={leftId}
               width={yAxisWidth}
               tick={{ fontSize: 10, fill: "hsl(var(--muted-foreground))" }}
               tickLine={false}
               axisLine={false}
-              tickFormatter={valueFormatter as any}
+              tickFormatter={(yAxisFormatter ?? valueFormatter) as any}
               allowDecimals={allowDecimals}
               domain={autoMinValue ? [0, "auto"] : undefined}
             />
           )}
+          {showYAxis && rightAxis && (
+            <YAxis
+              yAxisId="right"
+              orientation="right"
+              width={yAxisWidth}
+              tick={{ fontSize: 10, fill: "hsl(var(--muted-foreground))" }}
+              tickLine={false}
+              axisLine={false}
+              tickFormatter={(rightAxis.axisFormatter ?? rightAxis.valueFormatter) as any}
+              allowDecimals={allowDecimals}
+              domain={rightAxis.domain}
+            />
+          )}
           <Tooltip
-            content={<DefaultTooltip valueFormatter={valueFormatter} />}
+            content={<DefaultTooltip valueFormatter={valueFormatter} rightAxis={rightAxis} />}
             // Explicit hover crosshair so the point under the pointer is obvious
             // before you start dragging — the default is easy to miss on a short plot.
             cursor={{
@@ -250,6 +286,7 @@ export function AreaChart({
           {categories.map((cat, i) => (
             <Area
               key={cat}
+              yAxisId={rightAxis?.categories.includes(cat) ? "right" : leftId}
               type={curveType}
               dataKey={cat}
               name={cat}
@@ -257,6 +294,7 @@ export function AreaChart({
               fill={resolveColor(colors?.[i] || CHART_COLORS[i], i)}
               fillOpacity={showGradient ? 0.15 : 0}
               strokeWidth={2}
+              connectNulls={connectNulls}
               dot={false}
               activeDot={{ r: 4, strokeWidth: 0 }}
             />
@@ -264,6 +302,7 @@ export function AreaChart({
           {markers?.map((m, i) => (
             <ReferenceLine
               key={`marker-${i}`}
+              yAxisId={leftId}
               x={m.x}
               stroke="hsl(var(--chart-2))"
               strokeDasharray="3 3"
@@ -277,6 +316,7 @@ export function AreaChart({
             // whatever the series underneath is (blue on Bandwidth, emerald on
             // Availability) and never reads as another measurement.
             <ReferenceArea
+              yAxisId={leftId}
               x1={bandLeft}
               x2={bandRight}
               fill="hsl(var(--primary))"

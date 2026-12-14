@@ -6,6 +6,7 @@ import { swrFetcherLong } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import type { Envelope } from "./types";
 import type { DeviceAvailabilityData } from "@/types";
+import { formatDateTime } from "@/lib/constants";
 
 // Full device availability (restored from the old Resources → Availability tab):
 // per-device reporting table with uptime detail + reboot/collector-gap history.
@@ -28,9 +29,7 @@ const STATUS_STYLE: Record<string, { label: string; icon: string; cls: string }>
 
 function fmtWIB(ms: number | null): string {
   if (!ms) return "—";
-  return new Date(ms).toLocaleString("en-GB", {
-    timeZone: "Asia/Jakarta", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit",
-  });
+  return formatDateTime(ms, { timeZone: "Asia/Jakarta" });
 }
 function fmtDur(seconds: number): string {
   const h = Math.floor(seconds / 3600), m = Math.floor((seconds % 3600) / 60), s = seconds % 60;

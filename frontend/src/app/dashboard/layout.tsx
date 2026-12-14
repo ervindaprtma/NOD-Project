@@ -14,6 +14,8 @@ import {
   ArrowDownToLine,
   ArrowLeftRight,
   Timer,
+  Radar,
+  Route,
   LayoutGrid,
   Lock,
   ScrollText,
@@ -26,6 +28,7 @@ import {
   Bell,
   Menu,
 } from "lucide-react";
+import { formatDateTime } from "@/lib/constants";
 interface ActiveAlert {
   rule_id: string;
   rule_name: string;
@@ -42,6 +45,8 @@ const NAV_ITEMS = [
   { href: "/dashboard/traffic-inbound", label: "Traffic Inbound", Icon: ArrowDownToLine },
   { href: "/dashboard/traffic-internal", label: "Traffic Internal", Icon: ArrowLeftRight },
   { href: "/dashboard/sdwan", label: "SD-WAN SLA", Icon: Timer },
+  { href: "/dashboard/ping", label: "Ping Monitor", Icon: Radar },
+  { href: "/dashboard/mtr", label: "MTR Monitor", Icon: Route },
   { href: "/dashboard/resources", label: "Network Devices", Icon: LayoutGrid },
   { href: "/dashboard/vpn", label: "VPN Sessions", Icon: Lock },
   { href: "/dashboard/raw-data", label: "Raw Data", Icon: ScrollText },
@@ -296,7 +301,7 @@ export default function DashboardLayout({
                           </div>
                           <p className="text-xs text-muted-foreground mt-1">
                             {a.site_name || "—"}
-                            {a.since && <> · firing since {new Date(a.since).toLocaleString("en-GB", { timeZone: "Asia/Jakarta" })}</>}
+                            {a.since && <> · firing since {formatDateTime(a.since, { seconds: true, timeZone: "Asia/Jakarta" })}</>}
                           </p>
                         </button>
                       ))

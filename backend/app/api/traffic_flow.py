@@ -48,6 +48,8 @@ async def traffic_flow_summary(
     risk_filter: str = Query("", description="Filter: application risk"),
     vendor_filter: str = Query("", description="Filter: application vendor"),
     tech_filter: str = Query("", description="Filter: application technology"),
+    dst_country: str = Query("", description="Filter: destination country (server side, comma-separated, contains)"),
+    metric: str = Query("", pattern=r"^(total|upload|download)?$", description="View: total (default), upload (client bytes) or download (server bytes); re-ranks Top-N"),
     current_user=Depends(get_current_user),
 ):
     t0 = time.monotonic()
@@ -58,7 +60,7 @@ async def traffic_flow_summary(
         gte_ms=gte_ms, lte_ms=lte_ms, site_name=site_name, path_filter=path_filter,
         app_filter=app_filter, category_filter=category_filter,
         client_ip=client_ip, server_ip=server_ip, protocol=protocol, dst_port=parse_ports(dst_port), dst_as_org=dst_as_org,
-        risk_filter=risk_filter, vendor_filter=vendor_filter, tech_filter=tech_filter,
+        risk_filter=risk_filter, vendor_filter=vendor_filter, tech_filter=tech_filter, dst_country=dst_country, metric=metric,
         ingress_interface=ingress_interface, egress_interface=egress_interface,
     )
     elapsed = int((time.monotonic() - t0) * 1000)
@@ -97,6 +99,8 @@ async def traffic_flow_chart(
     risk_filter: str = Query("", description="Filter: application risk"),
     vendor_filter: str = Query("", description="Filter: application vendor"),
     tech_filter: str = Query("", description="Filter: application technology"),
+    dst_country: str = Query("", description="Filter: destination country (server side, comma-separated, contains)"),
+    metric: str = Query("", pattern=r"^(total|upload|download)?$", description="View: total (default), upload (client bytes) or download (server bytes); re-ranks Top-N"),
     current_user=Depends(get_current_user),
 ):
     t0 = time.monotonic()
@@ -109,7 +113,7 @@ async def traffic_flow_chart(
         app_filter=app_filter, category_filter=category_filter,
         client_ip=client_ip, server_ip=server_ip, protocol=protocol, dst_port=parse_ports(dst_port), dst_as_org=dst_as_org,
         ingress_interface=ingress_interface, egress_interface=egress_interface,
-        risk_filter=risk_filter, vendor_filter=vendor_filter, tech_filter=tech_filter,
+        risk_filter=risk_filter, vendor_filter=vendor_filter, tech_filter=tech_filter, dst_country=dst_country, metric=metric,
     )
     elapsed = int((time.monotonic() - t0) * 1000)
     meta = build_meta(elapsed, degraded, err)
@@ -142,6 +146,7 @@ async def traffic_flow_table(
     risk_filter: str = Query("", description="Filter: application risk"),
     vendor_filter: str = Query("", description="Filter: application vendor"),
     tech_filter: str = Query("", description="Filter: application technology"),
+    dst_country: str = Query("", description="Filter: destination country (server side, comma-separated, contains)"),
     current_user=Depends(get_current_user),
 ):
     t0 = time.monotonic()
@@ -157,7 +162,7 @@ async def traffic_flow_table(
         app_filter=app_filter, category_filter=category_filter,
         client_ip=client_ip, server_ip=server_ip, protocol=protocol, dst_port=parse_ports(dst_port), dst_as_org=dst_as_org,
         ingress_interface=ingress_interface, egress_interface=egress_interface,
-        risk_filter=risk_filter, vendor_filter=vendor_filter, tech_filter=tech_filter,
+        risk_filter=risk_filter, vendor_filter=vendor_filter, tech_filter=tech_filter, dst_country=dst_country,
     )
     elapsed = int((time.monotonic() - t0) * 1000)
     meta = build_meta(elapsed, degraded, err)
@@ -190,6 +195,7 @@ async def traffic_flow_sankey(
     risk_filter: str = Query("", description="Filter: application risk"),
     vendor_filter: str = Query("", description="Filter: application vendor"),
     tech_filter: str = Query("", description="Filter: application technology"),
+    dst_country: str = Query("", description="Filter: destination country (server side, comma-separated, contains)"),
     current_user=Depends(get_current_user),
 ):
     t0 = time.monotonic()
@@ -202,7 +208,7 @@ async def traffic_flow_sankey(
         app_filter=app_filter, category_filter=category_filter,
         client_ip=client_ip, server_ip=server_ip, protocol=protocol, dst_port=parse_ports(dst_port), dst_as_org=dst_as_org,
         ingress_interface=ingress_interface, egress_interface=egress_interface,
-        risk_filter=risk_filter, vendor_filter=vendor_filter, tech_filter=tech_filter,
+        risk_filter=risk_filter, vendor_filter=vendor_filter, tech_filter=tech_filter, dst_country=dst_country,
     )
     elapsed = int((time.monotonic() - t0) * 1000)
     meta = build_meta(elapsed, degraded, err)

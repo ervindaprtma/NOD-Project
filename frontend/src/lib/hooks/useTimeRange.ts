@@ -7,6 +7,7 @@ import {
   REFRESH_INTERVALS,
   DEFAULT_REFRESH_MS,
   getDefaultTimeRange,
+  formatDateTime,
 } from "@/lib/constants";
 
 interface UseTimeRangeReturn {
@@ -58,9 +59,7 @@ export function useTimeRange(): UseTimeRangeReturn {
 
     const from = new Date(range.gte_ms);
     const to = new Date(range.lte_ms);
-    const fmt = (d: Date) =>
-      `${d.toLocaleDateString("en-US", { month: "short", day: "numeric" })} ${d.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" })}`;
-    setCustomRangeLabel(`${fmt(from)} — ${fmt(to)}`);
+    setCustomRangeLabel(`${formatDateTime(from)} — ${formatDateTime(to)}`);
   }, []);
 
   return {

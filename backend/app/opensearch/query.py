@@ -212,6 +212,7 @@ async def spread_long_sessions(
     name_of: Callable[[dict], str] | None = None,
     source_fields: list[str] | None = None,
     must_not: list[dict] | None = None,
+    metric: str = "",
 ) -> None:
     """Re-distribute long sessions' bytes across their active window, in place.
 
@@ -228,6 +229,9 @@ async def spread_long_sessions(
     `_source`) plus `source_fields` (the fields it reads); when given, they override the
     `key_field`/`key_name` single-field path so the re-spread lines up with the charted
     series. `key_filter_values` is ignored in that mode (charted_names still gates).
+
+    `metric` ("" total / "upload" / "download") picks the byte counter, so the re-spread
+    moves the same bytes the base histogram charted (see _common.metric_key).
     """
     from app.opensearch._common import FLOW_INDEX
 
@@ -279,7 +283,9 @@ async def spread_long_sessions(
         dur = en - st
         if dur <= W:
             continue  # short session — already lands in ~one bucket
-        b = float(int(s.get("flow.client.bytes", 0) or 0) + int(s.get("flow.server.bytes", 0) or 0))
+        up = int(s.get("flow.client.bytes", 0) or 0) if metric != "download" else 0
+        down = int(s.get("flow.server.bytes", 0) or 0) if metric != "upload" else 0
+        b = float(up + down)
         if b <= 0:
             continue
         name = name_of(s) if name_of is not None else key_name(s.get(key_field))

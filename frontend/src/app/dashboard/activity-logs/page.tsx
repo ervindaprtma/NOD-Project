@@ -4,6 +4,7 @@ import { useState } from "react";
 import useSWR from "swr";
 import { swrFetcher, getAccessToken } from "@/lib/api";
 import { cn, matchTextFilter } from "@/lib/utils";
+import { formatDateTime } from "@/lib/constants";
 
 const ACTION_LABELS: Record<string, string> = {
   login: "Login",
@@ -122,7 +123,7 @@ export default function ActivityLogsPage() {
                     filtered.map((log) => (
                       <tr key={log.id} className="border-b last:border-0 hover:bg-muted/30 transition-colors">
                         <td className="py-3 px-4 text-xs font-mono whitespace-nowrap">
-                          {new Date(log.timestamp).toLocaleString()}
+                          {formatDateTime(log.timestamp, { seconds: true })}
                         </td>
                         <td className="py-3 px-4">
                           <span className={cn(

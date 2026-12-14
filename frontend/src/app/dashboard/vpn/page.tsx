@@ -4,7 +4,7 @@ import { useState, useRef, useEffect } from "react";
 import useSWR from "swr";
 import { swrFetcherLong, getAccessToken } from "@/lib/api";
 import { cn, matchTextFilter } from "@/lib/utils";
-import { TIME_PRESETS, REFRESH_INTERVALS, formatBytes, getDefaultTimeRange } from "@/lib/constants";
+import { TIME_PRESETS, REFRESH_INTERVALS, formatBytes, getDefaultTimeRange, formatDateTime } from "@/lib/constants";
 import TimeRangePicker, { type CustomTimeRange } from "@/components/panels/TimeRangePicker";
 import { DegradedBanner } from "@/components/panels/DegradedBanner";
 import type { ResponseMeta } from "@/types";
@@ -33,6 +33,8 @@ interface VPNSessionHistoryItem {
   bytes_in: number;
   bytes_out: number;
   status: string;
+  remote_ip: string;  // client's public IP (SSL remote_ip / IPsec remote_gw_ip)
+  vpn_ip: string;     // tunnel IP assigned to the client
 }
 
 type SectionId = "ssl" | "ipsec";
@@ -41,11 +43,7 @@ function fmtTs(ts: number): string {
   // Always date + time + WIB. Session logic is WIB-based (midnight cuts, 9h cap),
   // so pin the display to WIB and always show the date — a bare time is ambiguous
   // across days (a session's start and end could land on different dates).
-  return new Date(ts).toLocaleString("en-US", {
-    timeZone: "Asia/Jakarta",
-    month: "short", day: "numeric",
-    hour: "2-digit", minute: "2-digit", second: "2-digit",
-  }) + " WIB";
+  return formatDateTime(ts, { seconds: true, timeZone: "Asia/Jakarta" }) + " WIB";
 }
 
 export default function VPNPage() {
@@ -149,7 +147,7 @@ export default function VPNPage() {
     const from = new Date(range.gte_ms);
     const to = new Date(range.lte_ms);
     setCustomRangeLabel(
-      `${from.toLocaleDateString("en-US", { month: "short", day: "numeric" })} ${from.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" })} — ${to.toLocaleDateString("en-US", { month: "short", day: "numeric" })} ${to.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" })}`
+      `${formatDateTime(from)} — ${formatDateTime(to)}`
     );
   }
 
@@ -456,6 +454,8 @@ function SessionHistoryTable({
             <th className={`text-left ${cell}`}>Username</th>
             <th className={`text-left ${cell}`}>Type</th>
             <th className={`text-left ${cell}`}>Device</th>
+            <th className={`text-left ${cell}`}>Remote IP</th>
+            <th className={`text-left ${cell}`}>VPN IP Assigned</th>
             <th className={`text-left ${cell}`}>Session Started</th>
             <th className={`text-left ${cell}`}>Last Seen</th>
             <th className={`text-right ${cell}`}>Bytes In</th>
@@ -467,14 +467,14 @@ function SessionHistoryTable({
           {loading ? (
             Array.from({ length: 4 }).map((_, i) => (
               <tr key={i} className="border-b animate-pulse">
-                {[1, 2, 3, 4, 5, 6, 7, 8].map((j) => (
+                {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((j) => (
                   <td key={j} className={cell}><div className="h-3 bg-muted rounded" /></td>
                 ))}
               </tr>
             ))
           ) : !items || items.length === 0 ? (
             <tr>
-              <td colSpan={8} className="py-10 text-center text-muted-foreground">
+              <td colSpan={10} className="py-10 text-center text-muted-foreground">
                 No VPN sessions in this range
               </td>
             </tr>
@@ -493,6 +493,8 @@ function SessionHistoryTable({
                   </span>
                 </td>
                 <td className={`${cell} font-mono text-[11px]`}>{h.device || "—"}</td>
+                <td className={`${cell} font-mono text-[11px]`}>{h.remote_ip || "—"}</td>
+                <td className={`${cell} font-mono text-[11px]`}>{h.vpn_ip || "—"}</td>
                 <td className={`${cell} font-mono text-[11px]`}>{fmtTs(h.session_started)}</td>
                 <td className={`${cell} font-mono text-[11px]`}>{fmtTs(h.last_seen)}</td>
                 <td className={`${cell} text-right font-mono`}>{formatBytes(h.bytes_in)}</td>

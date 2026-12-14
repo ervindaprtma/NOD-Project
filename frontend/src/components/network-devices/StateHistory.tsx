@@ -4,6 +4,7 @@ import useSWR from "swr";
 import { swrFetcherLong } from "@/lib/api";
 import type { Envelope, HistoryData } from "./types";
 import { fmtDuration } from "./types";
+import { formatDateTime } from "@/lib/constants";
 
 export function StateHistory({ source, window, gteMs, lteMs, ifName, refreshMs = 0 }: { source: string; window: string; gteMs?: number; lteMs?: number; ifName?: string; refreshMs?: number }) {
   const range = gteMs != null && lteMs != null ? `gte_ms=${gteMs}&lte_ms=${lteMs}` : `window=${window}`;
@@ -42,10 +43,7 @@ export function StateHistory({ source, window, gteMs, lteMs, ifName, refreshMs =
               {rows.map((t, idx) => (
                 <tr key={`${t.if_name}-${t.at_ms}-${idx}`} className="border-t border-border">
                   <td className="px-3 py-1.5 tabular-nums">
-                    {new Date(t.at_ms).toLocaleString("en-GB", {
-                      timeZone: "Asia/Jakarta",
-                      hour12: false,
-                    })}
+                    {formatDateTime(t.at_ms, { seconds: true, timeZone: "Asia/Jakarta" })}
                   </td>
                   <td className="px-3 py-1.5 font-medium">{t.if_name}</td>
                   <td className="px-3 py-1.5 uppercase">

@@ -4,6 +4,7 @@ import { useState, useEffect } from "react";
 import useSWR from "swr";
 import { swrFetcher, getAccessToken, apiFetch, hasMinRole, getErrorMessage } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import { formatDateTime } from "@/lib/constants";
 
 const ROLES = ["viewer", "operator", "admin", "superadmin"] as const;
 type Role = (typeof ROLES)[number];
@@ -231,7 +232,7 @@ export default function UsersPage() {
                       </button>
                     </td>
                     <td className="py-3 px-4 text-xs text-muted-foreground">
-                      {u.last_login ? new Date(u.last_login).toLocaleString() : "Never"}
+                      {u.last_login ? formatDateTime(u.last_login, { seconds: true }) : "Never"}
                     </td>
                     <td className="py-3 px-4 text-right">
                       <div className="flex items-center justify-end gap-2">
@@ -346,10 +347,10 @@ export default function UsersPage() {
                               )}
                               <td className="py-2 px-4 text-xs font-mono">{sess.source_ip}</td>
                               <td className="py-2 px-4 text-xs text-muted-foreground">
-                                {sess.created_at ? new Date(sess.created_at).toLocaleString() : "—"}
+                                {sess.created_at ? formatDateTime(sess.created_at, { seconds: true }) : "—"}
                               </td>
                               <td className="py-2 px-4 text-xs text-muted-foreground">
-                                {sess.expires_at ? new Date(sess.expires_at).toLocaleString() : "—"}
+                                {sess.expires_at ? formatDateTime(sess.expires_at, { seconds: true }) : "—"}
                               </td>
                               <td className="py-2 px-4 text-right">
                                 {sess.is_valid && (
@@ -380,7 +381,7 @@ export default function UsersPage() {
                             <td className="py-2 px-4"><RoleBadge role={su.role} /></td>
                             <td className="py-2 px-4 text-xs text-muted-foreground">—</td>
                             <td className="py-2 px-4 text-xs text-muted-foreground">
-                              {su.last_login ? new Date(su.last_login).toLocaleString() : "Never"}
+                              {su.last_login ? formatDateTime(su.last_login, { seconds: true }) : "Never"}
                             </td>
                             <td className="py-2 px-4 text-xs text-muted-foreground">—</td>
                             <td className="py-2 px-4 text-xs text-muted-foreground">—</td>
