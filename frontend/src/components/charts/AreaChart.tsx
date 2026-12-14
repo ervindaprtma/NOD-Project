@@ -73,6 +73,9 @@ interface AreaChartProps {
   index: string;
   colors?: string[];
   valueFormatter?: (value: number) => string;
+  // Left Y-axis tick labels; defaults to valueFormatter. Use a short form when tooltip values are
+  // long, or the labels overflow the axis width and get clipped.
+  yAxisFormatter?: (value: number) => string;
   showLegend?: boolean;
   showGridLines?: boolean;
   showXAxis?: boolean;
@@ -96,7 +99,12 @@ interface AreaChartProps {
   markers?: { x: any; label?: string }[];
   // Optional second Y axis on the right for series in another unit (e.g. "Util %" next to
   // Mbps). Those series use its formatter in the axis and the tooltip.
-  rightAxis?: { categories: string[]; valueFormatter: (value: number) => string; domain?: any[] };
+  rightAxis?: {
+    categories: string[];
+    valueFormatter: (value: number) => string;
+    axisFormatter?: (value: number) => string;  // tick labels; defaults to valueFormatter
+    domain?: any[];
+  };
   // Draw lines across empty buckets instead of leaving gaps (e.g. a series sampled every other bucket).
   connectNulls?: boolean;
 }
@@ -108,6 +116,7 @@ export function AreaChart({
   index,
   colors,
   valueFormatter,
+  yAxisFormatter,
   showLegend = false,
   showGridLines = true,
   showXAxis = true,
@@ -238,7 +247,7 @@ export function AreaChart({
               tick={{ fontSize: 10, fill: "hsl(var(--muted-foreground))" }}
               tickLine={false}
               axisLine={false}
-              tickFormatter={valueFormatter as any}
+              tickFormatter={(yAxisFormatter ?? valueFormatter) as any}
               allowDecimals={allowDecimals}
               domain={autoMinValue ? [0, "auto"] : undefined}
             />
@@ -251,7 +260,7 @@ export function AreaChart({
               tick={{ fontSize: 10, fill: "hsl(var(--muted-foreground))" }}
               tickLine={false}
               axisLine={false}
-              tickFormatter={rightAxis.valueFormatter as any}
+              tickFormatter={(rightAxis.axisFormatter ?? rightAxis.valueFormatter) as any}
               allowDecimals={allowDecimals}
               domain={rightAxis.domain}
             />
